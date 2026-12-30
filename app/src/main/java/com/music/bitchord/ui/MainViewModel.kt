@@ -1683,6 +1683,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // newer build automatically so it is ready to install right away.
             AppUpdateChecker.check(context = getApplication(), autoDownload = true)
         }
+        // Refresh Home immediately whenever language or genre preferences change.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                AppSettings.preferredLanguages,
+                AppSettings.preferredGenres,
+            ) { langs, genres -> langs to genres }
+                .drop(1)
+                .debounce(400)
+                .collect { loadHome() }
+        }
     }
 
     /**
@@ -2000,7 +2010,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val title = if (langLabel != null) "For You · $langLabel" else "Picked for your taste"
                         publishHomeShelves(
                             listOf(HomeShelf(title = title, items = items.take(20), layout = com.music.bitchord.data.model.ShelfLayout.LIST)),
-                            prepend = false,
+                            prepend = true,
                         )
                     }
                 }
@@ -2129,19 +2139,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun isCurrentHomeLoad(identity: String?, generation: Long) =
         identity == listenerKey() && generation == homeLoadGeneration.get()
 
+    private fun filterHomeShelvesByLanguage(shelves: List<HomeShelf>): List<HomeShelf> {
+        val langs = AppSettings.preferredLanguages.value
+        val genres = AppSettings.preferredGenres.value
+        if (langs.isEmpty()) return shelves
+        return shelves.mapNotNull { shelf ->
+            if (shelf.title.startsWith("For You · ")) return@mapNotNull shelf
+            if (!com.music.bitchord.data.settings.OpenBeatsPrefs.matchesHomePreferences(shelf.title, langs, genres)) {
+                return@mapNotNull null
+            }
+            val filtered = shelf.items.filter { item ->
+                com.music.bitchord.data.settings.OpenBeatsPrefs.matchesHomePreferences(
+                    "${item.title} ${item.subtitle}",
+                    langs,
+                    genres,
+                )
+            }
+            if (filtered.isEmpty()) null else shelf.copy(items = filtered)
+        }
+    }
+
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
         val existing = (_home.value as? UiState.Success)?.data.orEmpty()
+        val scoped = filterHomeShelvesByLanguage(shelves)
+        if (scoped.isEmpty()) return
         if (prepend) {
             // YouTube's core home can also contain a stale "Recently played"
             // shelf. The dedicated history endpoint wins and replaces it.
-            val replacing = shelves.map { it.title.lowercase(Locale.ROOT) }.toSet()
+            val replacing = scoped.map { it.title.lowercase(Locale.ROOT) }.toSet()
             homeSeenTitles.addAll(replacing)
-            _home.value = UiState.Success(shelves + existing.filterNot {
+            _home.value = UiState.Success(scoped + existing.filterNot {
                 it.title.lowercase(Locale.ROOT) in replacing
             })
             return
         }
-        val added = shelves.withoutRepeatsOf(existing)
+        val added = scoped.withoutRepeatsOf(existing)
             .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
         if (added.isNotEmpty()) _home.value = UiState.Success(existing + added)
     }
@@ -2157,7 +2189,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             homeContinuation = feed.continuation
             if (feed.chips.isNotEmpty()) _homeChips.value = feed.chips
             homeSeenTitles.clear()
-            val shelves = feed.shelves.withoutRepeatsOf(emptyList())
+            val shelves = filterHomeShelvesByLanguage(feed.shelves).withoutRepeatsOf(emptyList())
                 .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
             if (shelves.isNotEmpty()) _home.value = UiState.Success(shelves)
         }

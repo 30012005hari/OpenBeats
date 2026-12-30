@@ -110,7 +110,7 @@ android {
         // apart by name (BitChordTV-v1.8.apk, BitChordTV-v1.8_x86_64.apk), so
         // the updater installs the TV app here, never the phone app. See
         // AppUpdateChecker.apkAssetUrl.
-        buildConfigField("String", "UPDATE_APK_PREFIX", "\"BitChordTV-\"")
+        buildConfigField("String", "UPDATE_APK_PREFIX", "\"OpenBeatsTV-\"")
     }
 
     splits {
@@ -144,10 +144,13 @@ android {
         configureEach { if (name == "dev") manifest.srcFile("src/dev/AndroidManifest.xml") }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("../app/src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    val skipNative = project.findProperty("bitchord.skipNative")?.toString()?.toBoolean() == true
+    if (!skipNative) {
+        externalNativeBuild {
+            cmake {
+                path = file("../app/src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 
@@ -159,11 +162,11 @@ android {
         create("dev") {
             dimension = "env"
             applicationId = "com.dev.bitchord.tv"
-            resValue("string", "app_name", "BitChord TV")
+            resValue("string", "app_name", "OpenBeats TV")
         }
         create("prod") {
             dimension = "env"
-            resValue("string", "app_name", "BitChord TV")
+            resValue("string", "app_name", "OpenBeats TV")
         }
     }
 

@@ -119,6 +119,73 @@ object OpenBeatsPrefs {
         if (selected.isEmpty()) return null
         return selected.take(2).joinToString(", ") + if (selected.size > 2) " +${selected.size - 2}" else ""
     }
+
+    private val regionalLanguageKeywords = mapOf(
+        "Hindi" to listOf("hindi", "bollywood", "desi", "hindustani", "bhajan", "ghazal", "aashiqui"),
+        "Telugu" to listOf("telugu", "tollywood", "hyderabad"),
+        "Tamil" to listOf("tamil", "kollywood", "chennai"),
+        "Malayalam" to listOf("malayalam", "mollywood", "kerala"),
+        "Kannada" to listOf("kannada", "sandalwood"),
+        "Punjabi" to listOf("punjabi", "bhangra", "sidhu"),
+        "Bengali" to listOf("bengali", "bangla", "rabindra"),
+        "Marathi" to listOf("marathi", "lavani"),
+        "Gujarati" to listOf("gujarati", "garba"),
+        "Bhojpuri" to listOf("bhojpuri"),
+        "Urdu" to listOf("urdu", "qawwali"),
+        "Korean" to listOf("k-pop", "kpop", "korean"),
+        "Japanese" to listOf("j-pop", "jpop", "japanese", "anime"),
+        "Spanish" to listOf("latin", "reggaeton", "spanish", "espanol", "español"),
+    )
+
+    private val scriptRanges = mapOf(
+        "Hindi" to ('\u0900'..'\u097F'),
+        "Telugu" to ('\u0C00'..'\u0C7F'),
+        "Tamil" to ('\u0B80'..'\u0BFF'),
+        "Malayalam" to ('\u0D00'..'\u0D7F'),
+        "Kannada" to ('\u0C80'..'\u0CFF'),
+        "Punjabi" to ('\u0A00'..'\u0A7F'),
+        "Bengali" to ('\u0980'..'\u09FF'),
+        "Gujarati" to ('\u0A80'..'\u0AFF'),
+        "Korean" to ('\uAC00'..'\uD7AF'),
+        "Japanese" to ('\u3040'..'\u30FF'),
+        "Arabic" to ('\u0600'..'\u06FF'),
+        "Russian" to ('\u0400'..'\u04FF'),
+    )
+
+    /**
+     * Filters Home feed items/shelves away from unselected regional languages
+     * when the user has explicitly selected preferred languages.
+     * Never used for Search (Search always remains unrestricted).
+     */
+    fun matchesHomePreferences(
+        text: String,
+        selectedLanguages: Set<String>,
+        selectedGenres: Set<String> = emptySet(),
+    ): Boolean {
+        if (selectedLanguages.isEmpty()) return true
+        val lower = text.lowercase()
+        val effectiveAllowed = buildSet {
+            addAll(selectedLanguages)
+            if ("Bollywood" in selectedGenres) add("Hindi")
+            if ("Punjabi" in selectedGenres) add("Punjabi")
+            if ("K-pop" in selectedGenres) add("Korean")
+        }
+        // Reject items containing scripts of unselected languages.
+        for ((lang, range) in scriptRanges) {
+            if (lang !in effectiveAllowed && text.any { it in range }) return false
+        }
+        // Reject items clearly labeled for unselected regional languages.
+        for ((lang, words) in regionalLanguageKeywords) {
+            if (lang in effectiveAllowed) continue
+            if (words.any { word ->
+                    Regex("(^|[^a-z])${Regex.escape(word)}([^a-z]|$)").containsMatchIn(lower)
+                }
+            ) {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 /**
