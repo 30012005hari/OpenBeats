@@ -1,0 +1,54 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openbeats-listen-together",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-30",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "persist": true
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PARTY_ROOM",
+        "class_name": "PartyRoom"
+      },
+      {
+        "name": "PRESENCE_HUB",
+        "class_name": "PresenceHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PartyRoom", "PresenceHub"]
+    }
+  ],
+  "vars": {
+    "JAM_MAX_MEMBERS": "5",
+    "JAM_STATE_HEARTBEAT_MS": "5000",
+    "JAM_PLAY_LEAD_MS": "350",
+    "JAM_DISCONNECT_GRACE_MS": "45000",
+    "JAM_EMPTY_PARTY_TTL_MS": "120000",
+    "JAM_PARTY_MAX_AGE_MS": "43200000",
+    "JAM_CONTROL_RATE_PER_SECOND": "25",
+    "JAM_FRAME_RATE_PER_SECOND": "30",
+    "JAM_MAX_UPCOMING_QUEUE": "25",
+    "JAM_MAX_QUEUE_LENGTH": "26",
+    "JAM_REQUEST_MAX_BYTES": "16384",
+    "JAM_WEBSOCKET_MAX_BYTES": "16384",
+    "JAM_PRESENCE_INTERVAL_SEC": "300",
+    "JAM_PRESENCE_GRACE_SEC": "90",
+    "JAM_ALLOWED_ORIGINS": "https://30012005hari.github.io"
+  }
+}
