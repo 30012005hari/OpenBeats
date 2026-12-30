@@ -165,8 +165,8 @@ fun ConnectScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
     }
 }
 
-/** The BitChord desktop app: its releases are on this page. */
-private const val PC_APP_URL = "https://github.com/30012005hari/OpenBeats"
+/** The OpenBeats desktop app: its releases are on this page. */
+private const val PC_APP_URL = "https://github.com/30012005hari/OpenBeats-PC/releases/latest"
 
 @Composable
 private fun PairedRow(device: PairedDevice, addons: List<com.music.bitchord.connect.ConnectAddon>, subtitle: String) {
