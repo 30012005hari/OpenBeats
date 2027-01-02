@@ -66,6 +66,23 @@ class MediaWidgetPill : AppWidgetProvider() {
 
     companion object {
 
+        /** Flips the Play/Pause icon immediately on tap before controller binding finishes. */
+        internal fun pushToggleImmediate(context: Context, isPlaying: Boolean) {
+            val app = context.applicationContext
+            val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(app, MediaWidgetPill::class.java))
+            }.getOrNull() ?: return
+            val icon = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+            val desc = app.getString(if (isPlaying) R.string.widget_pause else R.string.widget_play)
+            for (id in ids) {
+                val partial = RemoteViews(app.packageName, R.layout.widget_media_pill)
+                partial.setImageViewResource(R.id.widget_toggle, icon)
+                partial.setContentDescription(R.id.widget_toggle, desc)
+                runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+            }
+        }
+
         /** Redraws every placed 4×1 widget. Called from [MediaWidget.refresh]. */
         internal fun refresh(context: Context) {
             val app = context.applicationContext

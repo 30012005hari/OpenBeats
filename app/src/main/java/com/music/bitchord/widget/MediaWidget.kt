@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -127,10 +129,49 @@ abstract class MediaWidget : AppWidgetProvider() {
          * off. Even asking the system which widgets exist is a binder round trip,
          * and that thread is the one ExoPlayer runs on.
          */
+        internal fun isScreenInteractive(context: Context): Boolean =
+            runCatching {
+                context.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+            }.getOrDefault(true)
+
+        /** Redraws widgets once if playback state changed while the screen was off. */
+        fun refreshOnScreenOn(context: Context) {
+            if (dirtyWhileScreenOff.getAndSet(false)) refresh(context)
+        }
+
+        /** Flips the Play/Pause icon across all placed widgets immediately on tap before binding finishes. */
+        internal fun pushToggleImmediate(context: Context, isPlaying: Boolean) {
+            val app = context.applicationContext
+            val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
+            val icon = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+            val desc = app.getString(if (isPlaying) R.string.widget_pause else R.string.widget_play)
+            for ((provider, fallbackWidthDp) in PROVIDERS) {
+                val ids = runCatching {
+                    manager.getAppWidgetIds(ComponentName(app, provider))
+                }.getOrNull() ?: continue
+                for (id in ids) {
+                    val wide = measure(app, manager, id, fallbackWidthDp).wide
+                    val partial = RemoteViews(
+                        app.packageName,
+                        if (wide) R.layout.widget_media_wide else R.layout.widget_media_compact,
+                    )
+                    partial.setImageViewResource(R.id.widget_toggle, icon)
+                    partial.setContentDescription(R.id.widget_toggle, desc)
+                    runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+                }
+            }
+            MediaWidgetPill.pushToggleImmediate(app, isPlaying)
+        }
+
         fun refresh(context: Context) {
             val app = context.applicationContext
+            // Screen off: snapshot is already saved on disk; skip IPC, artwork fetches,
+            // and bitmap rendering until the screen wakes so playback stays battery-light.
+            if (!isScreenInteractive(app)) {
+                dirtyWhileScreenOff.set(true)
+                return
+            }
             MediaWidgetPill.refresh(app)
-            MediaWidgetAesthetic.refresh(app)
             scope.launch {
                 val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return@launch
                 for ((provider, fallbackWidthDp) in PROVIDERS) {
@@ -438,6 +479,7 @@ abstract class MediaWidget : AppWidgetProvider() {
          * is on screen, and dropped when the widget is.
          */
         private val lastArt = ConcurrentHashMap<Int, Bitmap>()
+        private val dirtyWhileScreenOff = AtomicBoolean(false)
 
         private const val MAX_BITMAP_PX = 1_200f
 

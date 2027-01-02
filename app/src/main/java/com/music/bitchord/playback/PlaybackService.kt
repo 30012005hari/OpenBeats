@@ -1549,6 +1549,11 @@ class PlaybackService : MediaLibraryService() {
                 // item transition to run the ordinary refill path, so give the
                 // still-enabled empty queue another chance here.
                 refreshAutoplayIfQueueEmpty()
+                publishWidgetState(playing = false)
+            } else if (state == Player.STATE_IDLE) {
+                publishWidgetState(playing = false)
+            } else if (state == Player.STATE_READY) {
+                publishWidgetState()
             }
         }
 
@@ -2836,7 +2841,11 @@ class PlaybackService : MediaLibraryService() {
             } == true
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> com.music.bitchord.ui.lockscreen.LockScreenController.onScreenOff(context, playing)
-                Intent.ACTION_SCREEN_ON -> com.music.bitchord.ui.lockscreen.LockScreenController.onScreenOn(context, playing)
+                Intent.ACTION_SCREEN_ON -> {
+                    com.music.bitchord.ui.lockscreen.LockScreenController.onScreenOn(context, playing)
+                    MediaWidget.refreshOnScreenOn(context)
+                    updateLyricSubtitle()
+                }
                 Intent.ACTION_USER_PRESENT -> com.music.bitchord.ui.lockscreen.LockScreenController.onUserPresent()
             }
         }
@@ -7878,14 +7887,6 @@ class PlaybackService : MediaLibraryService() {
             ?: MediaWidgetSnapshot.load(this).takeIf { it.mediaId == song.videoId }?.isLiked
             ?: false
         val reported: Player = mediaSession?.player ?: exoPlayer
-        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val durMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
-        val lines = serviceLyrics?.takeIf { serviceLyricsFor == song.videoId }
-        val lyricIdx = lines?.indexOfLast { it.timeMs <= posMs } ?: -1
-        val currentLyricLine = lines?.getOrNull(lyricIdx)?.takeIf { !it.isGap }?.text.orEmpty()
-        val nextLyricLine = if (lines != null && lyricIdx + 1 in lines.indices) {
-            lines.drop(lyricIdx + 1).firstOrNull { !it.isGap && it.text.isNotBlank() }?.text.orEmpty()
-        } else ""
         val snapshot = MediaWidgetSnapshot(
             mediaId = song.videoId,
             title = song.title,
@@ -7894,16 +7895,12 @@ class PlaybackService : MediaLibraryService() {
             // playWhenReady, not isPlaying — see MediaWidgetSnapshot.isPlaying.
             // Through the session player, which answers for Cast or the watch
             // while one of them is the speaker.
-            isPlaying = playing ?: reported.playWhenReady,
+            isPlaying = playing ?: (reported.playWhenReady && reported.playbackState != Player.STATE_ENDED && reported.playbackState != Player.STATE_IDLE),
             hasPrevious = exoPlayer.hasPreviousMediaItem(),
             hasNext = exoPlayer.hasNextMediaItem(),
             isLiked = liked,
             canLike = canLike(exoPlayer.currentMediaItem),
             shuffleEnabled = QueueShuffle.enabled.value,
-            positionMs = posMs,
-            durationMs = durMs,
-            currentLyric = currentLyricLine,
-            nextLyric = nextLyricLine,
         )
         MediaWidgetSnapshot.save(this, snapshot)
         MediaWidget.refresh(this)
@@ -9891,8 +9888,14 @@ class PlaybackService : MediaLibraryService() {
         if (lyricsTickerJob?.isActive == true) return
         lyricsTickerJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
-                updateLyricSubtitle()
-                delay(500L)
+                if (MediaWidget.isScreenInteractive(this@PlaybackService)) {
+                    updateLyricSubtitle()
+                    delay(500L)
+                } else {
+                    // Screen off: avoid waking Media3, SharedPreferences, and launcher
+                    // widgets 120×/min. ACTION_SCREEN_ON refreshes immediately on wake.
+                    delay(2_500L)
+                }
             }
         }
     }
@@ -9904,6 +9907,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun updateLyricSubtitle() {
+        if (!MediaWidget.isScreenInteractive(this)) return
         val exoPlayer = player ?: return
         val currentSong = exoPlayer.currentMediaItem?.toSong() ?: return
         val lines = serviceLyrics?.takeIf { serviceLyricsFor == currentSong.videoId }
@@ -9915,17 +9919,7 @@ class PlaybackService : MediaLibraryService() {
         // The lock screen and notification read the same session, so they show the artist
         // too while a car is connected, and the lyric line again once it's gone.
         val subtitleText = if (!inCar && lines != null && lines.isNotEmpty() && AppSettings.syncedLyrics.value) {
-            val idx = lines.indexOfLast { it.timeMs <= pos }
-            val currentLine = lines.getOrNull(idx)
-            val nextLine = lines.drop(idx + 1).firstOrNull { !it.isGap && it.text.isNotBlank() }?.text.orEmpty()
-            MediaWidgetSnapshot.updateLyricsAndProgress(
-                context = this,
-                positionMs = pos.coerceAtLeast(0L),
-                durationMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L,
-                currentLyric = currentLine?.takeIf { !it.isGap }?.text.orEmpty(),
-                nextLyric = nextLine,
-            )
-            com.music.bitchord.widget.MediaWidgetAesthetic.refreshLyricsAndProgress(this)
+            val currentLine = lines.lastOrNull { it.timeMs <= pos }
             if (currentLine != null && !currentLine.isGap && currentLine.text.isNotBlank()) {
                 "♪ ${currentLine.text}"
             } else {
