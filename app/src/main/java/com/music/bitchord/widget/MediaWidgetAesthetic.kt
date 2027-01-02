@@ -3,6 +3,7 @@ package com.music.bitchord.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,10 +14,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.media.AudioManager
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
@@ -37,23 +38,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Four aesthetic home-screen widgets styled after clean editorial music cards:
- * - [MediaWidgetPolaroid]: rounded square tile with album art, note badge, and Artist / Title.
- * - [MediaWidgetVinylPill]: circular overlapping artwork on a rounded pill with controls.
- * - [MediaWidgetSplit]: edge-to-edge top cover with a crisp bottom control card.
- * - [MediaWidgetMinimal]: sleek horizontal card with overlapping raised artwork and controls.
+ * Six pixel-perfect native RemoteViews aesthetic home-screen widgets:
+ * - [MediaWidgetPolaroid]: cream/dark editorial tile with rounded cover, vector note, Artist/Title.
+ * - [MediaWidgetVinylPill]: circular album art beside title, artist, live progress bar & controls.
+ * - [MediaWidgetSplit]: clean rounded top album art with a crisp bottom control panel & progress bar.
+ * - [MediaWidgetMinimal]: rounded square cover beside title, artist, live progress bar & controls.
+ * - [MediaWidgetLyrics]: warm artwork-tinted card displaying live current & next synced lyrics.
+ * - [MediaWidgetVolume]: vertical glass volume capsule — tap top half for +, bottom half for −.
  *
- * All four adapt automatically to system Light/Dark mode, honor the existing Widget Transparency
- * toggle ([AppSettings.isWidgetTransparent]), and refresh live from [MediaWidget.refresh].
+ * Every text label, button, and progress bar is positioned natively in Android XML (never drawn
+ * behind mismatched Canvas coordinates), so all six stay crisp across every launcher & DPI.
  */
 abstract class MediaWidgetAesthetic : AppWidgetProvider() {
     protected abstract val style: AestheticStyle
-    protected abstract val fallbackWidthDp: Int
-    protected abstract val fallbackHeightDp: Int
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         renderAsync(context, ids)
@@ -72,82 +72,274 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
         val pending = goAsync()
         val app = context.applicationContext
         val s = style
-        val fw = fallbackWidthDp
-        val fh = fallbackHeightDp
         scope.launch {
             try {
-                render(app, ids, s, fw, fh)
+                render(app, ids, s)
             } finally {
                 runCatching { pending.finish() }
             }
         }
     }
 
-    enum class AestheticStyle(val layoutRes: Int, val hasControls: Boolean) {
-        POLAROID(R.layout.widget_aesthetic_polaroid, hasControls = false),
-        VINYL(R.layout.widget_aesthetic_vinyl, hasControls = true),
-        SPLIT(R.layout.widget_aesthetic_split, hasControls = true),
-        MINIMAL(R.layout.widget_aesthetic_minimal, hasControls = true),
+    enum class AestheticStyle(val layoutRes: Int) {
+        POLAROID(R.layout.widget_aesthetic_polaroid),
+        VINYL(R.layout.widget_aesthetic_vinyl),
+        SPLIT(R.layout.widget_aesthetic_split),
+        MINIMAL(R.layout.widget_aesthetic_minimal),
+        LYRICS(R.layout.widget_aesthetic_lyrics),
+        VOLUME(R.layout.widget_aesthetic_volume),
     }
 
     companion object {
         private val PROVIDERS = listOf(
-            Triple(MediaWidgetPolaroid::class.java, AestheticStyle.POLAROID, 160 to 160),
-            Triple(MediaWidgetVinylPill::class.java, AestheticStyle.VINYL, 270 to 90),
-            Triple(MediaWidgetSplit::class.java, AestheticStyle.SPLIT, 160 to 176),
-            Triple(MediaWidgetMinimal::class.java, AestheticStyle.MINIMAL, 270 to 124),
+            MediaWidgetPolaroid::class.java to AestheticStyle.POLAROID,
+            MediaWidgetVinylPill::class.java to AestheticStyle.VINYL,
+            MediaWidgetSplit::class.java to AestheticStyle.SPLIT,
+            MediaWidgetMinimal::class.java to AestheticStyle.MINIMAL,
+            MediaWidgetLyrics::class.java to AestheticStyle.LYRICS,
+            MediaWidgetVolume::class.java to AestheticStyle.VOLUME,
         )
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private const val RENDER_TIMEOUT_MS = 8_000L
-        private const val MAX_SIDE_PX = 960f
         private const val ALPHA_ENABLED = 255
         private const val ALPHA_DISABLED = 90
         private const val REQUEST_OPEN_PLAYER = 17
+        private const val REQUEST_VOL_UP = 18
+        private const val REQUEST_VOL_DOWN = 19
 
         /** Redraws every placed aesthetic widget. Called from [MediaWidget.refresh]. */
         internal fun refresh(context: Context) {
             val app = context.applicationContext
             scope.launch {
                 val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return@launch
-                for ((provider, style, size) in PROVIDERS) {
+                for ((provider, style) in PROVIDERS) {
                     val ids = runCatching {
                         manager.getAppWidgetIds(ComponentName(app, provider))
                     }.getOrNull()
                     if (ids == null || ids.isEmpty()) continue
-                    render(app, ids, style, size.first, size.second)
+                    render(app, ids, style)
                 }
             }
         }
 
-        private suspend fun render(
-            context: Context,
-            ids: IntArray,
-            style: AestheticStyle,
-            fallbackW: Int,
-            fallbackH: Int,
-        ) {
+        /** Lightweight text/progress update when the active synced lyric line changes. */
+        internal fun refreshLyricsAndProgress(context: Context) {
+            val app = context.applicationContext
+            scope.launch {
+                val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return@launch
+                val snapshot = MediaWidgetSnapshot.load(app)
+                val lyricsIds = runCatching {
+                    manager.getAppWidgetIds(ComponentName(app, MediaWidgetLyrics::class.java))
+                }.getOrNull() ?: intArrayOf()
+                for (id in lyricsIds) {
+                    val partial = RemoteViews(app.packageName, R.layout.widget_aesthetic_lyrics)
+                    applyLyricsText(app, partial, snapshot)
+                    runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+                }
+                val permille = snapshot.progressPermille
+                for ((cls, style) in listOf(
+                    MediaWidgetVinylPill::class.java to AestheticStyle.VINYL,
+                    MediaWidgetSplit::class.java to AestheticStyle.SPLIT,
+                    MediaWidgetMinimal::class.java to AestheticStyle.MINIMAL,
+                )) {
+                    val ids = runCatching {
+                        manager.getAppWidgetIds(ComponentName(app, cls))
+                    }.getOrNull() ?: intArrayOf()
+                    for (id in ids) {
+                        val partial = RemoteViews(app.packageName, style.layoutRes)
+                        partial.setProgressBar(R.id.widget_progress_light, 1000, permille, false)
+                        partial.setProgressBar(R.id.widget_progress_dark, 1000, permille, false)
+                        runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+                    }
+                }
+            }
+        }
+
+        internal fun refreshVolume(context: Context) {
+            val app = context.applicationContext
+            scope.launch {
+                val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return@launch
+                val ids = runCatching {
+                    manager.getAppWidgetIds(ComponentName(app, MediaWidgetVolume::class.java))
+                }.getOrNull()
+                if (ids == null || ids.isEmpty()) return@launch
+                render(app, ids, AestheticStyle.VOLUME)
+            }
+        }
+
+        private suspend fun render(context: Context, ids: IntArray, style: AestheticStyle) {
             val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return
-            val snapshot = MediaWidgetSnapshot.load(context)
             val transparent = AppSettings.isWidgetTransparent(context)
             val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
-            val cover = withTimeoutOrNull(RENDER_TIMEOUT_MS) {
-                loadCover(context, snapshot.artworkUrl)
+
+            if (style == AestheticStyle.VOLUME) {
+                val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val max = (audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                val cur = (audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).coerceIn(0, max)
+                val fraction = cur.toFloat() / max.toFloat()
+                val d = context.resources.displayMetrics.density
+                val bmp = drawVolumeCapsule((68f * d).roundToInt(), (180f * d).roundToInt(), d, fraction, isDark, transparent)
+                for (id in ids) {
+                    val views = RemoteViews(context.packageName, style.layoutRes)
+                    views.setImageViewBitmap(R.id.widget_bg, bmp)
+                    views.setOnClickPendingIntent(R.id.widget_volume_up, volumePendingIntent(context, MediaWidgetVolumeAction.ACTION_VOL_UP, REQUEST_VOL_UP))
+                    views.setOnClickPendingIntent(R.id.widget_volume_down, volumePendingIntent(context, MediaWidgetVolumeAction.ACTION_VOL_DOWN, REQUEST_VOL_DOWN))
+                    runCatching { manager.updateAppWidget(id, views) }
+                }
+                return
             }
+
+            val snapshot = MediaWidgetSnapshot.load(context)
+            val cover = withTimeoutOrNull(RENDER_TIMEOUT_MS) { loadCover(context, snapshot.artworkUrl) }
+            val d = context.resources.displayMetrics.density
+            val roundedSquare = cover?.let { roundBitmap(it, (220f * d).roundToInt(), (220f * d).roundToInt(), 36f * d) }
+            val splitArt = if (style == AestheticStyle.SPLIT && cover != null) {
+                roundBitmap(cover, (320f * d).roundToInt(), (180f * d).roundToInt(), 28f * d)
+            } else null
+            val circleArt = if (style == AestheticStyle.VINYL && cover != null) {
+                roundBitmap(cover, (180f * d).roundToInt(), (180f * d).roundToInt(), 90f * d)
+            } else null
+            val lyricsBg = if (style == AestheticStyle.LYRICS) {
+                drawLyricsBackdrop((320f * d).roundToInt(), (180f * d).roundToInt(), 28f * d, cover, transparent)
+            } else null
+
+            val bgRes = when {
+                isDark && transparent -> R.drawable.widget_card_dark_glass
+                isDark -> R.drawable.widget_card_dark
+                transparent -> R.drawable.widget_card_light_glass
+                else -> R.drawable.widget_card_light
+            }
+            val primaryColor = if (isDark || style == AestheticStyle.LYRICS) Color.WHITE else Color.parseColor("#FF111114")
+            val secondaryColor = if (isDark || style == AestheticStyle.LYRICS) {
+                Color.parseColor("#CCFFFFFF")
+            } else {
+                Color.parseColor("#99111114")
+            }
+            val open = openPlayer(context)
+
             for (id in ids) {
-                val (wPx, hPx) = measurePx(context, manager, id, fallbackW, fallbackH)
-                val bg = drawCard(style, wPx, hPx, context.resources.displayMetrics.density, cover, isDark, transparent)
-                val views = buildViews(context, style, snapshot, bg, isDark)
+                val views = RemoteViews(context.packageName, style.layoutRes)
+                if (style != AestheticStyle.LYRICS) {
+                    views.setInt(R.id.widget_root, "setBackgroundResource", bgRes)
+                } else {
+                    lyricsBg?.let { views.setImageViewBitmap(R.id.widget_bg, it) }
+                }
+
+                when (style) {
+                    AestheticStyle.POLAROID -> {
+                        roundedSquare?.let { views.setImageViewBitmap(R.id.widget_art, it) }
+                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        views.setInt(R.id.widget_note, "setColorFilter", primaryColor)
+                    }
+                    AestheticStyle.VINYL -> {
+                        circleArt?.let { views.setImageViewBitmap(R.id.widget_art, it) }
+                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_pill_art_placeholder)
+                        bindProgress(views, snapshot.progressPermille, isDark)
+                    }
+                    AestheticStyle.SPLIT -> {
+                        splitArt?.let { views.setImageViewBitmap(R.id.widget_art, it) }
+                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        bindProgress(views, snapshot.progressPermille, isDark)
+                    }
+                    AestheticStyle.MINIMAL -> {
+                        roundedSquare?.let { views.setImageViewBitmap(R.id.widget_art, it) }
+                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        bindProgress(views, snapshot.progressPermille, isDark)
+                    }
+                    AestheticStyle.LYRICS -> {
+                        roundedSquare?.let { views.setImageViewBitmap(R.id.widget_art, it) }
+                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        applyLyricsText(context, views, snapshot)
+                    }
+                    AestheticStyle.VOLUME -> Unit
+                }
+
+                views.setTextViewText(
+                    R.id.widget_title,
+                    if (snapshot.hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played),
+                )
+                views.setTextColor(R.id.widget_title, primaryColor)
+                views.setTextViewText(R.id.widget_artist, snapshot.artist)
+                views.setTextColor(R.id.widget_artist, secondaryColor)
+                views.setViewVisibility(R.id.widget_artist, if (snapshot.artist.isBlank()) View.GONE else View.VISIBLE)
+                views.setOnClickPendingIntent(R.id.widget_root, open)
+
+                if (style == AestheticStyle.VINYL || style == AestheticStyle.SPLIT || style == AestheticStyle.MINIMAL) {
+                    bindTransport(context, views, snapshot, primaryColor, open, includeSkip = true)
+                } else if (style == AestheticStyle.LYRICS) {
+                    bindTransport(context, views, snapshot, Color.WHITE, open, includeSkip = false)
+                }
+
                 runCatching { manager.updateAppWidget(id, views) }
+            }
+        }
+
+        private fun bindProgress(views: RemoteViews, permille: Int, isDark: Boolean) {
+            views.setViewVisibility(R.id.widget_progress_light, if (isDark) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_progress_dark, if (isDark) View.VISIBLE else View.GONE)
+            views.setProgressBar(R.id.widget_progress_light, 1000, permille, false)
+            views.setProgressBar(R.id.widget_progress_dark, 1000, permille, false)
+        }
+
+        private fun applyLyricsText(context: Context, views: RemoteViews, snapshot: MediaWidgetSnapshot) {
+            val current = snapshot.currentLyric.ifBlank {
+                if (snapshot.hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played)
+            }
+            val next = snapshot.nextLyric.ifBlank {
+                if (snapshot.hasTrack) snapshot.artist else "OpenBeats synced lyrics card"
+            }
+            views.setTextViewText(R.id.widget_lyric_current, current)
+            views.setTextViewText(R.id.widget_lyric_next, next)
+        }
+
+        private fun bindTransport(
+            context: Context,
+            views: RemoteViews,
+            snapshot: MediaWidgetSnapshot,
+            tint: Int,
+            open: PendingIntent,
+            includeSkip: Boolean,
+        ) {
+            views.setImageViewResource(
+                R.id.widget_toggle,
+                if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+            )
+            views.setContentDescription(
+                R.id.widget_toggle,
+                context.getString(if (snapshot.isPlaying) R.string.widget_pause else R.string.widget_play),
+            )
+            views.setInt(R.id.widget_toggle, "setColorFilter", tint)
+            if (includeSkip) {
+                views.setInt(R.id.widget_previous, "setColorFilter", tint)
+                views.setInt(R.id.widget_next, "setColorFilter", tint)
+            }
+            if (snapshot.hasTrack) {
+                views.setInt(R.id.widget_toggle, "setImageAlpha", ALPHA_ENABLED)
+                views.setOnClickPendingIntent(R.id.widget_toggle, MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_TOGGLE))
+                if (includeSkip) {
+                    views.setInt(R.id.widget_previous, "setImageAlpha", if (snapshot.hasPrevious) ALPHA_ENABLED else ALPHA_DISABLED)
+                    views.setInt(R.id.widget_next, "setImageAlpha", if (snapshot.hasNext) ALPHA_ENABLED else ALPHA_DISABLED)
+                    views.setOnClickPendingIntent(R.id.widget_previous, MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_PREVIOUS))
+                    views.setOnClickPendingIntent(R.id.widget_next, MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_NEXT))
+                }
+            } else {
+                views.setInt(R.id.widget_toggle, "setImageAlpha", ALPHA_DISABLED)
+                views.setOnClickPendingIntent(R.id.widget_toggle, open)
+                if (includeSkip) {
+                    views.setInt(R.id.widget_previous, "setImageAlpha", ALPHA_DISABLED)
+                    views.setInt(R.id.widget_next, "setImageAlpha", ALPHA_DISABLED)
+                    views.setOnClickPendingIntent(R.id.widget_previous, open)
+                    views.setOnClickPendingIntent(R.id.widget_next, open)
+                }
             }
         }
 
         private suspend fun loadCover(context: Context, url: String?): Bitmap? {
             if (url.isNullOrBlank()) return null
-            val px = CARD_ART_PX
             val request = ImageRequest.Builder(context)
-                .data(url.artworkAt(px) ?: url)
+                .data(url.artworkAt(CARD_ART_PX) ?: url)
                 .size(NOTIFICATION_ART_PX)
                 .allowHardware(false)
                 .build()
@@ -155,80 +347,109 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             return (result as? SuccessResult)?.image?.toBitmap()
         }
 
-        private fun measurePx(
-            context: Context,
-            manager: AppWidgetManager,
-            id: Int,
-            fallbackW: Int,
-            fallbackH: Int,
-        ): Pair<Int, Int> {
-            val opts = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
-            val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            val wDp = opts?.getInt(
-                if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
-            )?.takeIf { it > 0 } ?: fallbackW
-            val hDp = opts?.getInt(
-                if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
-            )?.takeIf { it > 0 } ?: fallbackH
-            val d = context.resources.displayMetrics.density
-            val rw = wDp * d
-            val rh = hDp * d
-            val scale = (MAX_SIDE_PX / maxOf(rw, rh)).coerceAtMost(1f)
-            return ((rw * scale).roundToInt().coerceAtLeast(16)) to ((rh * scale).roundToInt().coerceAtLeast(16))
+        private fun roundBitmap(src: Bitmap, outW: Int, outH: Int, radius: Float): Bitmap {
+            val w = outW.coerceAtLeast(1)
+            val h = outH.coerceAtLeast(1)
+            val cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val cc = Canvas(cropped)
+            val scale = maxOf(w.toFloat() / src.width, h.toFloat() / src.height)
+            val sw = (w / scale).coerceAtMost(src.width.toFloat())
+            val sh = (h / scale).coerceAtMost(src.height.toFloat())
+            val sl = (src.width - sw) / 2f
+            val st = (src.height - sh) / 2f
+            cc.drawBitmap(src, Rect(sl.toInt(), st.toInt(), (sl + sw).toInt(), (st + sh).toInt()), Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(cropped, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            Canvas(out).drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius, paint)
+            cropped.recycle()
+            return out
         }
 
-        private fun buildViews(
-            context: Context,
-            style: AestheticStyle,
-            snapshot: MediaWidgetSnapshot,
-            bg: Bitmap,
-            isDark: Boolean,
-        ): RemoteViews {
-            val views = RemoteViews(context.packageName, style.layoutRes)
-            views.setImageViewBitmap(R.id.widget_bg, bg)
-
-            val primaryColor = if (isDark) Color.WHITE else Color.parseColor("#FF111114")
-            val secondaryColor = if (isDark) Color.parseColor("#B3FFFFFF") else Color.parseColor("#A6111114")
-
-            views.setTextViewText(
-                R.id.widget_title,
-                if (snapshot.hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played),
-            )
-            views.setTextColor(R.id.widget_title, primaryColor)
-            views.setTextViewText(R.id.widget_artist, snapshot.artist)
-            views.setTextColor(R.id.widget_artist, secondaryColor)
-            views.setViewVisibility(R.id.widget_artist, if (snapshot.artist.isBlank()) View.GONE else View.VISIBLE)
-
-            val open = openPlayer(context)
-            views.setOnClickPendingIntent(R.id.widget_root, open)
-
-            if (style.hasControls) {
-                views.setImageViewResource(
-                    R.id.widget_toggle,
-                    if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
-                )
-                views.setContentDescription(
-                    R.id.widget_toggle,
-                    context.getString(if (snapshot.isPlaying) R.string.widget_pause else R.string.widget_play),
-                )
-                for (btn in intArrayOf(R.id.widget_previous, R.id.widget_toggle, R.id.widget_next)) {
-                    views.setInt(btn, "setColorFilter", primaryColor)
-                }
-                if (snapshot.hasTrack) {
-                    views.setInt(R.id.widget_toggle, "setImageAlpha", ALPHA_ENABLED)
-                    views.setInt(R.id.widget_previous, "setImageAlpha", if (snapshot.hasPrevious) ALPHA_ENABLED else ALPHA_DISABLED)
-                    views.setInt(R.id.widget_next, "setImageAlpha", if (snapshot.hasNext) ALPHA_ENABLED else ALPHA_DISABLED)
-                    views.setOnClickPendingIntent(R.id.widget_toggle, MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_TOGGLE))
-                    views.setOnClickPendingIntent(R.id.widget_previous, MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_PREVIOUS))
-                    views.setOnClickPendingIntent(R.id.widget_next, MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_NEXT))
-                } else {
-                    for (btn in intArrayOf(R.id.widget_previous, R.id.widget_toggle, R.id.widget_next)) {
-                        views.setInt(btn, "setImageAlpha", ALPHA_DISABLED)
-                        views.setOnClickPendingIntent(btn, open)
-                    }
-                }
+        private fun drawLyricsBackdrop(w: Int, h: Int, radius: Float, cover: Bitmap?, transparent: Boolean): Bitmap {
+            val avg = cover?.let(::dominantTint) ?: Color.rgb(142, 86, 66)
+            val r = (Color.red(avg) * 0.76f).roundToInt().coerceIn(48, 168)
+            val g = (Color.green(avg) * 0.68f).roundToInt().coerceIn(38, 132)
+            val b = (Color.blue(avg) * 0.66f).roundToInt().coerceIn(38, 128)
+            val alpha = if (transparent) 0xD0 else 0xFF
+            val top = Color.argb(alpha, r, g, b)
+            val bot = Color.argb(alpha, (r * 0.68f).roundToInt(), (g * 0.68f).roundToInt(), (b * 0.72f).roundToInt())
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), top, bot, Shader.TileMode.CLAMP)
             }
-            return views
+            c.drawRoundRect(rect, radius, radius, p)
+            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = Color.argb(0x30, 255, 255, 255)
+            }
+            c.drawRoundRect(rect, radius, radius, border)
+            return out
+        }
+
+        private fun dominantTint(bmp: Bitmap): Int {
+            val sample = Bitmap.createScaledBitmap(bmp, 8, 8, true)
+            var rs = 0L; var gs = 0L; var bs = 0L; var count = 0
+            for (y in 0 until 8) for (x in 0 until 8) {
+                val c = sample.getPixel(x, y)
+                rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c); count++
+            }
+            if (sample !== bmp) sample.recycle()
+            return Color.rgb((rs / count).toInt(), (gs / count).toInt(), (bs / count).toInt())
+        }
+
+        private fun drawVolumeCapsule(w: Int, h: Int, density: Float, fraction: Float, isDark: Boolean, transparent: Boolean): Bitmap {
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val r = w * 0.44f
+            val alpha = if (transparent) 0xB8 else 0xFF
+            val trackColor = if (isDark) Color.argb(alpha, 18, 22, 34) else Color.argb(alpha, 232, 235, 240)
+            val fillColor = if (isDark) Color.argb(0xFF, 245, 248, 252) else Color.argb(0xFF, 17, 22, 36)
+            val clipPath = android.graphics.Path().apply { addRoundRect(rect, r, r, android.graphics.Path.Direction.CW) }
+            c.save()
+            c.clipPath(clipPath)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.color = trackColor
+            c.drawRect(rect, p)
+            val fillTop = h * (1f - fraction.coerceIn(0f, 1f))
+            p.color = fillColor
+            c.drawRect(0f, fillTop, w.toFloat(), h.toFloat(), p)
+            c.restore()
+
+            // Crisp cyan-blue speaker glyph near bottom matching reference aesthetic.
+            val iconColor = Color.parseColor("#FF38BDF8")
+            val cx = w / 2f
+            val cy = h - 22f * density
+            val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = iconColor; style = Paint.Style.FILL }
+            val cone = android.graphics.Path().apply {
+                moveTo(cx - 8f * density, cy - 4f * density)
+                lineTo(cx - 3f * density, cy - 4f * density)
+                lineTo(cx + 3f * density, cy - 9f * density)
+                lineTo(cx + 3f * density, cy + 9f * density)
+                lineTo(cx - 3f * density, cy + 4f * density)
+                lineTo(cx - 8f * density, cy + 4f * density)
+                close()
+            }
+            c.drawPath(cone, sp)
+            sp.style = Paint.Style.STROKE
+            sp.strokeWidth = 2f * density
+            sp.strokeCap = Paint.Cap.ROUND
+            c.drawArc(RectF(cx + 1f * density, cy - 5f * density, cx + 9f * density, cy + 5f * density), -45f, 90f, false, sp)
+            if (fraction > 0.45f) {
+                c.drawArc(RectF(cx - 1f * density, cy - 9f * density, cx + 13f * density, cy + 9f * density), -45f, 90f, false, sp)
+            }
+            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1f * density
+                color = if (isDark) Color.argb(0x30, 255, 255, 255) else Color.argb(0x20, 0, 0, 0)
+            }
+            c.drawRoundRect(rect, r, r, border)
+            return out
         }
 
         private fun openPlayer(context: Context): PendingIntent {
@@ -243,205 +464,56 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             )
         }
 
-        private fun drawCard(
-            style: AestheticStyle,
-            w: Int,
-            h: Int,
-            density: Float,
-            cover: Bitmap?,
-            isDark: Boolean,
-            transparent: Boolean,
-        ): Bitmap {
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            val surfaceAlpha = if (transparent) (if (isDark) 0xB8 else 0xC8) else 0xFF
-            val baseColor = if (isDark) {
-                Color.argb(surfaceAlpha, 16, 16, 20)
-            } else {
-                Color.argb(surfaceAlpha, 245, 240, 235)
-            }
-            val borderColor = if (isDark) Color.argb(0x28, 255, 255, 255) else Color.argb(0x18, 0, 0, 0)
-            val ink = if (isDark) Color.WHITE else Color.parseColor("#FF111114")
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            val wf = w.toFloat()
-            val hf = h.toFloat()
-
-            when (style) {
-                AestheticStyle.POLAROID -> {
-                    val r = 24f * density
-                    val card = RectF(0f, 0f, wf, hf)
-                    paint.color = baseColor
-                    canvas.drawRoundRect(card, r, r, paint)
-                    drawStroke(canvas, card, r, borderColor, density)
-
-                    val pad = 12f * density
-                    val artSide = min(wf * 0.56f, hf * 0.58f)
-                    val artRect = RectF(pad, pad, pad + artSide, pad + artSide)
-                    drawRoundedCover(canvas, cover, artRect, 14f * density)
-
-                    // Minimal music-note emblem in the top-right corner like an editorial tile.
-                    drawNoteGlyph(canvas, wf - 22f * density, 22f * density, 10f * density, ink)
-                }
-
-                AestheticStyle.VINYL -> {
-                    val discSize = min(hf * 0.94f, wf * 0.36f)
-                    val pillLeft = discSize * 0.42f
-                    val pillRect = RectF(pillLeft, hf * 0.08f, wf, hf * 0.92f)
-                    val pillR = pillRect.height() * 0.34f
-                    paint.color = baseColor
-                    canvas.drawRoundRect(pillRect, pillR, pillR, paint)
-                    drawStroke(canvas, pillRect, pillR, borderColor, density)
-
-                    // Subtle thin progress bar accent inside the pill above controls.
-                    val barLeft = pillLeft + discSize * 0.62f
-                    val barRight = wf - 18f * density
-                    if (barRight > barLeft + 24f) {
-                        val barY = pillRect.centerY() + 2f * density
-                        paint.color = if (isDark) Color.argb(0x38, 255, 255, 255) else Color.argb(0x28, 0, 0, 0)
-                        canvas.drawRoundRect(RectF(barLeft, barY - 1.5f * density, barRight, barY + 1.5f * density), 2f * density, 2f * density, paint)
-                    }
-
-                    // Overlapping circular artwork on the left with soft border rim.
-                    val cx = discSize * 0.5f
-                    val cy = hf * 0.5f
-                    val radius = discSize * 0.46f
-                    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(0x30, 0, 0, 0) }
-                    canvas.drawCircle(cx, cy + 2f * density, radius + 1.5f * density, shadowPaint)
-                    drawRoundedCover(canvas, cover, RectF(cx - radius, cy - radius, cx + radius, cy + radius), radius)
-                    val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        this.style = Paint.Style.STROKE
-                        strokeWidth = 1.5f * density
-                        color = borderColor
-                    }
-                    canvas.drawCircle(cx, cy, radius, rim)
-                }
-
-                AestheticStyle.SPLIT -> {
-                    val r = 24f * density
-                    val card = RectF(0f, 0f, wf, hf)
-                    val clip = Path().apply { addRoundRect(card, r, r, Path.Direction.CW) }
-                    canvas.save()
-                    canvas.clipPath(clip)
-                    val splitY = hf * 0.56f
-                    // Top edge-to-edge album artwork.
-                    drawRoundedCover(canvas, cover, RectF(0f, 0f, wf, splitY + 4f), 0f)
-                    // Crisp minimal panel underneath.
-                    paint.color = baseColor
-                    canvas.drawRect(0f, splitY, wf, hf, paint)
-                    // Subtle thin progress bar accent across the top of the panel.
-                    val barPad = 18f * density
-                    val barY = splitY + 8f * density
-                    paint.color = if (isDark) Color.argb(0x38, 255, 255, 255) else Color.argb(0x28, 0, 0, 0)
-                    canvas.drawRoundRect(RectF(barPad, barY, wf - barPad, barY + 2.5f * density), 2f * density, 2f * density, paint)
-                    canvas.restore()
-                    drawStroke(canvas, card, r, borderColor, density)
-                }
-
-                AestheticStyle.MINIMAL -> {
-                    val padTop = hf * 0.08f
-                    val cardLeft = 10f * density
-                    val card = RectF(cardLeft, padTop, wf, hf - 2f * density)
-                    val r = 20f * density
-                    paint.color = baseColor
-                    canvas.drawRoundRect(card, r, r, paint)
-                    drawStroke(canvas, card, r, borderColor, density)
-
-                    // Thin progress bar accent line on right side.
-                    val artSide = min(hf * 0.88f, wf * 0.34f)
-                    val artTop = 2f * density
-                    val barLeft = artSide + 14f * density
-                    val barRight = wf - 18f * density
-                    if (barRight > barLeft + 24f) {
-                        val barY = card.centerY() + 1f * density
-                        paint.color = if (isDark) Color.argb(0x38, 255, 255, 255) else Color.argb(0x28, 0, 0, 0)
-                        canvas.drawRoundRect(RectF(barLeft, barY - 1.5f * density, barRight, barY + 1.5f * density), 2f * density, 2f * density, paint)
-                    }
-
-                    // Bold overlapping raised square album art on the left.
-                    val artRect = RectF(2f * density, artTop, 2f * density + artSide, artTop + artSide)
-                    val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(0x33, 0, 0, 0) }
-                    canvas.drawRoundRect(RectF(artRect.left, artRect.top + 3f * density, artRect.right, artRect.bottom + 3f * density), 14f * density, 14f * density, shadow)
-                    drawRoundedCover(canvas, cover, artRect, 14f * density)
-                }
-            }
-            return bmp
+        private fun volumePendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {
+            val intent = Intent(context, MediaWidgetVolumeAction::class.java).setAction(action)
+            return PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
+    }
+}
 
-        private fun drawStroke(canvas: Canvas, rect: RectF, radius: Float, color: Int, density: Float) {
-            val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 1f * density
-                this.color = color
-            }
-            canvas.drawRoundRect(rect, radius, radius, stroke)
+class MediaWidgetVolumeAction : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val dir = when (intent.action) {
+            ACTION_VOL_UP -> AudioManager.ADJUST_RAISE
+            ACTION_VOL_DOWN -> AudioManager.ADJUST_LOWER
+            else -> return
         }
+        runCatching { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0) }
+        MediaWidgetAesthetic.refreshVolume(context)
+    }
 
-        private fun drawRoundedCover(canvas: Canvas, src: Bitmap?, dest: RectF, radius: Float) {
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            if (src == null || src.isRecycled) {
-                paint.shader = LinearGradient(
-                    dest.left, dest.top, dest.right, dest.bottom,
-                    0xFF2E3446.toInt(), 0xFF141824.toInt(), Shader.TileMode.CLAMP,
-                )
-                canvas.drawRoundRect(dest, radius, radius, paint)
-                return
-            }
-            val w = dest.width().roundToInt().coerceAtLeast(1)
-            val h = dest.height().roundToInt().coerceAtLeast(1)
-            val cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val cc = Canvas(cropped)
-            val scale = maxOf(w.toFloat() / src.width, h.toFloat() / src.height)
-            val sw = (w / scale).coerceAtMost(src.width.toFloat())
-            val sh = (h / scale).coerceAtMost(src.height.toFloat())
-            val sl = (src.width - sw) / 2f
-            val st = (src.height - sh) / 2f
-            cc.drawBitmap(src, Rect(sl.toInt(), st.toInt(), (sl + sw).toInt(), (st + sh).toInt()), Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
-
-            val shader = BitmapShader(cropped, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            val matrix = android.graphics.Matrix().apply { setTranslate(dest.left, dest.top) }
-            shader.setLocalMatrix(matrix)
-            paint.shader = shader
-            canvas.drawRoundRect(dest, radius, radius, paint)
-            cropped.recycle()
-        }
-
-        private fun drawNoteGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color
-                style = Paint.Style.STROKE
-                strokeWidth = r * 0.24f
-                strokeCap = Paint.Cap.ROUND
-            }
-            canvas.drawLine(cx - r * 0.25f, cy + r * 0.45f, cx - r * 0.25f, cy - r * 0.55f, p)
-            canvas.drawLine(cx + r * 0.55f, cy + r * 0.25f, cx + r * 0.55f, cy - r * 0.72f, p)
-            canvas.drawLine(cx - r * 0.25f, cy - r * 0.55f, cx + r * 0.55f, cy - r * 0.72f, p)
-            p.style = Paint.Style.FILL
-            canvas.drawCircle(cx - r * 0.5f, cy + r * 0.48f, r * 0.28f, p)
-            canvas.drawCircle(cx + r * 0.3f, cy + r * 0.28f, r * 0.28f, p)
-        }
+    companion object {
+        const val ACTION_VOL_UP = "com.music.bitchord.widget.VOL_UP"
+        const val ACTION_VOL_DOWN = "com.music.bitchord.widget.VOL_DOWN"
     }
 }
 
 class MediaWidgetPolaroid : MediaWidgetAesthetic() {
     override val style = AestheticStyle.POLAROID
-    override val fallbackWidthDp = 160
-    override val fallbackHeightDp = 160
 }
 
 class MediaWidgetVinylPill : MediaWidgetAesthetic() {
     override val style = AestheticStyle.VINYL
-    override val fallbackWidthDp = 270
-    override val fallbackHeightDp = 90
 }
 
 class MediaWidgetSplit : MediaWidgetAesthetic() {
     override val style = AestheticStyle.SPLIT
-    override val fallbackWidthDp = 160
-    override val fallbackHeightDp = 176
 }
 
 class MediaWidgetMinimal : MediaWidgetAesthetic() {
     override val style = AestheticStyle.MINIMAL
-    override val fallbackWidthDp = 270
-    override val fallbackHeightDp = 124
+}
+
+class MediaWidgetLyrics : MediaWidgetAesthetic() {
+    override val style = AestheticStyle.LYRICS
+}
+
+class MediaWidgetVolume : MediaWidgetAesthetic() {
+    override val style = AestheticStyle.VOLUME
 }

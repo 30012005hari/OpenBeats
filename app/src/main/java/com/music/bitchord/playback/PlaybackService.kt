@@ -7862,6 +7862,7 @@ class PlaybackService : MediaLibraryService() {
     private fun publishWidgetState(playing: Boolean? = null) {
         val exoPlayer = player
         val song = exoPlayer?.currentMediaItem?.toSong()
+        if (song != null) QueueShuffle.markPlayed(song.videoId)
         if (song == null) {
             // Clearing the queue is a real state: do not leave the launcher
             // and the watch showing the last track's controls forever.
@@ -7877,6 +7878,14 @@ class PlaybackService : MediaLibraryService() {
             ?: MediaWidgetSnapshot.load(this).takeIf { it.mediaId == song.videoId }?.isLiked
             ?: false
         val reported: Player = mediaSession?.player ?: exoPlayer
+        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val durMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        val lines = serviceLyrics?.takeIf { serviceLyricsFor == song.videoId }
+        val lyricIdx = lines?.indexOfLast { it.timeMs <= posMs } ?: -1
+        val currentLyricLine = lines?.getOrNull(lyricIdx)?.takeIf { !it.isGap }?.text.orEmpty()
+        val nextLyricLine = if (lines != null && lyricIdx + 1 in lines.indices) {
+            lines.drop(lyricIdx + 1).firstOrNull { !it.isGap && it.text.isNotBlank() }?.text.orEmpty()
+        } else ""
         val snapshot = MediaWidgetSnapshot(
             mediaId = song.videoId,
             title = song.title,
@@ -7891,6 +7900,10 @@ class PlaybackService : MediaLibraryService() {
             isLiked = liked,
             canLike = canLike(exoPlayer.currentMediaItem),
             shuffleEnabled = QueueShuffle.enabled.value,
+            positionMs = posMs,
+            durationMs = durMs,
+            currentLyric = currentLyricLine,
+            nextLyric = nextLyricLine,
         )
         MediaWidgetSnapshot.save(this, snapshot)
         MediaWidget.refresh(this)
@@ -9904,6 +9917,15 @@ class PlaybackService : MediaLibraryService() {
         val subtitleText = if (!inCar && lines != null && lines.isNotEmpty() && AppSettings.syncedLyrics.value) {
             val idx = lines.indexOfLast { it.timeMs <= pos }
             val currentLine = lines.getOrNull(idx)
+            val nextLine = lines.drop(idx + 1).firstOrNull { !it.isGap && it.text.isNotBlank() }?.text.orEmpty()
+            MediaWidgetSnapshot.updateLyricsAndProgress(
+                context = this,
+                positionMs = pos.coerceAtLeast(0L),
+                durationMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L,
+                currentLyric = currentLine?.takeIf { !it.isGap }?.text.orEmpty(),
+                nextLyric = nextLine,
+            )
+            com.music.bitchord.widget.MediaWidgetAesthetic.refreshLyricsAndProgress(this)
             if (currentLine != null && !currentLine.isGap && currentLine.text.isNotBlank()) {
                 "♪ ${currentLine.text}"
             } else {

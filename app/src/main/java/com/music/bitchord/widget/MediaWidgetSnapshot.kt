@@ -44,7 +44,19 @@ internal data class MediaWidgetSnapshot(
     val canLike: Boolean = false,
     /** Whether shuffle is on. Drawn by the 4×1 widget's Shuffle. */
     val shuffleEnabled: Boolean = false,
+    /** Current playback position for progress bars on aesthetic widgets. */
+    val positionMs: Long = 0L,
+    /** Track duration for progress bars on aesthetic widgets. */
+    val durationMs: Long = 0L,
+    /** Active synced lyric line for the Lyrics card widget. */
+    val currentLyric: String = "",
+    /** Upcoming synced lyric line for the Lyrics card widget. */
+    val nextLyric: String = "",
 ) {
+    /** Normalized playback progress in 0..1000. */
+    val progressPermille: Int
+        get() = if (durationMs > 0L) ((positionMs.coerceIn(0L, durationMs) * 1000L) / durationMs).toInt() else 0
+
     /** Whether there is a track to draw at all. */
     val hasTrack: Boolean get() = mediaId != null
 
@@ -72,6 +84,25 @@ internal data class MediaWidgetSnapshot(
                 .putBoolean(KEY_LIKED, snapshot.isLiked)
                 .putBoolean(KEY_CAN_LIKE, snapshot.canLike)
                 .putBoolean(KEY_SHUFFLE, snapshot.shuffleEnabled)
+                .putLong(KEY_POSITION_MS, snapshot.positionMs)
+                .putLong(KEY_DURATION_MS, snapshot.durationMs)
+                .putString(KEY_LYRIC_CURRENT, snapshot.currentLyric)
+                .putString(KEY_LYRIC_NEXT, snapshot.nextLyric)
+                .apply()
+        }
+
+        fun updateLyricsAndProgress(
+            context: Context,
+            positionMs: Long,
+            durationMs: Long,
+            currentLyric: String,
+            nextLyric: String,
+        ) {
+            prefs(context).edit()
+                .putLong(KEY_POSITION_MS, positionMs)
+                .putLong(KEY_DURATION_MS, durationMs)
+                .putString(KEY_LYRIC_CURRENT, currentLyric)
+                .putString(KEY_LYRIC_NEXT, nextLyric)
                 .apply()
         }
 
@@ -91,6 +122,10 @@ internal data class MediaWidgetSnapshot(
                     isLiked = prefs.getBoolean(KEY_LIKED, false),
                     canLike = prefs.getBoolean(KEY_CAN_LIKE, false),
                     shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE, false),
+                    positionMs = prefs.getLong(KEY_POSITION_MS, 0L),
+                    durationMs = prefs.getLong(KEY_DURATION_MS, 0L),
+                    currentLyric = prefs.getString(KEY_LYRIC_CURRENT, "").orEmpty(),
+                    nextLyric = prefs.getString(KEY_LYRIC_NEXT, "").orEmpty(),
                 )
             }
             return EMPTY
@@ -110,5 +145,9 @@ internal data class MediaWidgetSnapshot(
         private const val KEY_LIKED = "liked"
         private const val KEY_CAN_LIKE = "can_like"
         private const val KEY_SHUFFLE = "shuffle"
+        private const val KEY_POSITION_MS = "position_ms"
+        private const val KEY_DURATION_MS = "duration_ms"
+        private const val KEY_LYRIC_CURRENT = "lyric_current"
+        private const val KEY_LYRIC_NEXT = "lyric_next"
     }
 }

@@ -45,6 +45,26 @@ object QueueShuffle {
     /** Entry IDs in their pre-shuffle order. Empty while shuffle is off. */
     @Volatile private var original: List<String> = emptyList()
 
+    /** Recently-played videoIds with timestamps so large-playlist shuffles push repeats to the tail. */
+    private val recentHistory = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val COOLDOWN_MS = 30L * 60L * 1000L
+
+    /** Records a track as recently played for shuffle cooldown. */
+    fun markPlayed(videoId: String?, nowMs: Long = System.currentTimeMillis()) {
+        if (videoId.isNullOrBlank()) return
+        recentHistory[videoId] = nowMs
+        if (recentHistory.size > 120) {
+            val cutoff = nowMs - COOLDOWN_MS
+            recentHistory.entries.removeIf { it.value < cutoff }
+        }
+    }
+
+    private fun isRecentlyPlayed(videoId: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (videoId.isNullOrBlank()) return false
+        val at = recentHistory[videoId] ?: return false
+        return (nowMs - at) in 0L until COOLDOWN_MS
+    }
+
     /** Provenance and metadata for a canonical album/playlist queue. */
     internal class CanonicalCtx(
         val items: List<MediaItem>,
@@ -211,7 +231,15 @@ object QueueShuffle {
         val userQueue = rest.filter { it.queueTier == QueueTier.USER_QUEUE }
         val context = rest.filter { it.queueTier == QueueTier.CONTEXT }
         val shuffledContext = if (context.size > 1) {
-            val s = smartShuffle(context, artistOf = { it.artist }, avoidArtistFirst = startArtist)
+            val fresh = if (context.size > 8) context.filterNot { isRecentlyPlayed(it.videoId) } else context
+            val cooled = if (context.size > 8) context.filter { isRecentlyPlayed(it.videoId) } else emptyList()
+            val s = if (fresh.isNotEmpty() && cooled.isNotEmpty()) {
+                val head = smartShuffle(fresh, artistOf = { it.artist }, avoidArtistFirst = startArtist)
+                val tail = smartShuffle(cooled, artistOf = { it.artist }, avoidArtistFirst = primaryArtistKey(head.lastOrNull()?.artist))
+                head + tail
+            } else {
+                smartShuffle(context, artistOf = { it.artist }, avoidArtistFirst = startArtist)
+            }
             avoidIdentityShuffleSongs(context, s)
         } else context
         val autoplay = rest.filter { it.queueTier == QueueTier.AUTOPLAY }

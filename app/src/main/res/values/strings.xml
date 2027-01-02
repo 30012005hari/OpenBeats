@@ -206,6 +206,10 @@
     <string name="widget_split_description">Full-bleed top album art paired with a minimal control panel below.</string>
     <string name="widget_minimal_label">Minimal Card 4×2</string>
     <string name="widget_minimal_description">Editorial card with overlapping square artwork and playback controls.</string>
+    <string name="widget_lyrics_label">Synced Lyrics Card</string>
+    <string name="widget_lyrics_description">Artwork-tinted card displaying the live synced lyric line and next line.</string>
+    <string name="widget_volume_label">Volume Pill</string>
+    <string name="widget_volume_description">Minimal vertical glass volume capsule — tap top or bottom to adjust.</string>
     <string name="download_quality">Download quality</string>
     <string name="download_wifi_only">Download over Wi-Fi only</string>
     <string name="convert_to_audio">Convert to audio</string>
