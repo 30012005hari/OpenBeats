@@ -14,6 +14,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -41,16 +42,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
- * Six pixel-perfect native RemoteViews aesthetic home-screen widgets:
- * - [MediaWidgetPolaroid]: cream/dark editorial tile with rounded cover, vector note, Artist/Title.
- * - [MediaWidgetVinylPill]: circular album art beside title, artist, live progress bar & controls.
- * - [MediaWidgetSplit]: clean rounded top album art with a crisp bottom control panel & progress bar.
- * - [MediaWidgetMinimal]: rounded square cover beside title, artist, live progress bar & controls.
+ * Six size-aware native RemoteViews aesthetic home-screen widgets:
+ * - [MediaWidgetPolaroid]: cream/dark editorial tile with dynamically sized rounded cover, note & Artist/Title.
+ * - [MediaWidgetVinylPill]: snug 4×1 capsule with 64dp circular art, title/artist, progress & controls.
+ * - [MediaWidgetSplit]: edge-to-edge top cover (top-rounded only) flush with bottom controls & progress bar.
+ * - [MediaWidgetMinimal]: full-height left rounded cover beside title, artist, progress bar & controls.
  * - [MediaWidgetLyrics]: warm artwork-tinted card displaying live current & next synced lyrics.
  * - [MediaWidgetVolume]: vertical glass volume capsule — tap top half for +, bottom half for −.
  *
- * Every text label, button, and progress bar is positioned natively in Android XML (never drawn
- * behind mismatched Canvas coordinates), so all six stay crisp across every launcher & DPI.
+ * Every bitmap is rendered at the exact measured dimensions from [AppWidgetManager.getAppWidgetOptions]
+ * so artwork, cards, and volume capsules never leave awkward gaps or stretch across launchers & resizes.
  */
 abstract class MediaWidgetAesthetic : AppWidgetProvider() {
     protected abstract val style: AestheticStyle
@@ -81,13 +82,17 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
         }
     }
 
-    enum class AestheticStyle(val layoutRes: Int) {
-        POLAROID(R.layout.widget_aesthetic_polaroid),
-        VINYL(R.layout.widget_aesthetic_vinyl),
-        SPLIT(R.layout.widget_aesthetic_split),
-        MINIMAL(R.layout.widget_aesthetic_minimal),
-        LYRICS(R.layout.widget_aesthetic_lyrics),
-        VOLUME(R.layout.widget_aesthetic_volume),
+    enum class AestheticStyle(
+        val layoutRes: Int,
+        val fallbackWidthDp: Int,
+        val fallbackHeightDp: Int,
+    ) {
+        POLAROID(R.layout.widget_aesthetic_polaroid, 160, 160),
+        VINYL(R.layout.widget_aesthetic_vinyl, 280, 78),
+        SPLIT(R.layout.widget_aesthetic_split, 160, 160),
+        MINIMAL(R.layout.widget_aesthetic_minimal, 300, 150),
+        LYRICS(R.layout.widget_aesthetic_lyrics, 300, 150),
+        VOLUME(R.layout.widget_aesthetic_volume, 68, 160),
     }
 
     companion object {
@@ -102,6 +107,8 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private const val RENDER_TIMEOUT_MS = 8_000L
+        private const val MAX_BITMAP_PX = 1_080f
+        private const val CARD_CORNER_DP = 26f
         private const val ALPHA_ENABLED = 255
         private const val ALPHA_DISABLED = 90
         private const val REQUEST_OPEN_PLAYER = 17
@@ -168,6 +175,42 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             }
         }
 
+        private class BoxSize(
+            val widthPx: Int,
+            val heightPx: Int,
+            val densityPx: Float,
+        )
+
+        private fun measure(
+            context: Context,
+            manager: AppWidgetManager,
+            id: Int,
+            style: AestheticStyle,
+        ): BoxSize {
+            val options = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
+            val landscape =
+                context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val widthDp = options?.getInt(
+                if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH
+                else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
+            )?.takeIf { it > 0 } ?: style.fallbackWidthDp
+            val heightDp = options?.getInt(
+                if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT
+                else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
+            )?.takeIf { it > 0 } ?: style.fallbackHeightDp
+
+            val d = context.resources.displayMetrics.density
+            val rawW = widthDp * d
+            val rawH = heightDp * d
+            val longest = maxOf(rawW, rawH)
+            val scale = if (longest > MAX_BITMAP_PX) MAX_BITMAP_PX / longest else 1f
+            return BoxSize(
+                widthPx = (rawW * scale).roundToInt().coerceAtLeast(1),
+                heightPx = (rawH * scale).roundToInt().coerceAtLeast(1),
+                densityPx = d * scale,
+            )
+        }
+
         private suspend fun render(context: Context, ids: IntArray, style: AestheticStyle) {
             val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return
             val transparent = AppSettings.isWidgetTransparent(context)
@@ -179,9 +222,9 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
                 val max = (audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
                 val cur = (audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).coerceIn(0, max)
                 val fraction = cur.toFloat() / max.toFloat()
-                val d = context.resources.displayMetrics.density
-                val bmp = drawVolumeCapsule((68f * d).roundToInt(), (180f * d).roundToInt(), d, fraction, isDark, transparent)
                 for (id in ids) {
+                    val box = measure(context, manager, id, style)
+                    val bmp = drawVolumeCapsule(box.widthPx, box.heightPx, box.densityPx, fraction, isDark, transparent)
                     val views = RemoteViews(context.packageName, style.layoutRes)
                     views.setImageViewBitmap(R.id.widget_bg, bmp)
                     views.setOnClickPendingIntent(R.id.widget_volume_up, volumePendingIntent(context, MediaWidgetVolumeAction.ACTION_VOL_UP, REQUEST_VOL_UP))
@@ -193,17 +236,6 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
 
             val snapshot = MediaWidgetSnapshot.load(context)
             val cover = withTimeoutOrNull(RENDER_TIMEOUT_MS) { loadCover(context, snapshot.artworkUrl) }
-            val d = context.resources.displayMetrics.density
-            val roundedSquare = cover?.let { roundBitmap(it, (220f * d).roundToInt(), (220f * d).roundToInt(), 36f * d) }
-            val splitArt = if (style == AestheticStyle.SPLIT && cover != null) {
-                roundBitmap(cover, (320f * d).roundToInt(), (180f * d).roundToInt(), 28f * d)
-            } else null
-            val circleArt = if (style == AestheticStyle.VINYL && cover != null) {
-                roundBitmap(cover, (180f * d).roundToInt(), (180f * d).roundToInt(), 90f * d)
-            } else null
-            val lyricsBg = if (style == AestheticStyle.LYRICS) {
-                drawLyricsBackdrop((320f * d).roundToInt(), (180f * d).roundToInt(), 28f * d, cover, transparent)
-            } else null
 
             val bgRes = when {
                 isDark && transparent -> R.drawable.widget_card_dark_glass
@@ -220,37 +252,70 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             val open = openPlayer(context)
 
             for (id in ids) {
+                val box = measure(context, manager, id, style)
+                val d = box.densityPx
                 val views = RemoteViews(context.packageName, style.layoutRes)
                 if (style != AestheticStyle.LYRICS) {
                     views.setInt(R.id.widget_root, "setBackgroundResource", bgRes)
-                } else {
-                    lyricsBg?.let { views.setImageViewBitmap(R.id.widget_bg, it) }
                 }
 
                 when (style) {
                     AestheticStyle.POLAROID -> {
-                        roundedSquare?.let { views.setImageViewBitmap(R.id.widget_art, it) }
-                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        val slotW = (box.widthPx - (24f * d).roundToInt()).coerceAtLeast(1)
+                        val slotH = (box.heightPx - (68f * d).roundToInt()).coerceAtLeast(1)
+                        val reserveNote = slotW >= (110f * d)
+                        val bmp = drawPolaroidArt(cover, slotW, slotH, d, reserveNote)
+                        if (bmp != null) {
+                            views.setImageViewBitmap(R.id.widget_art, bmp)
+                        } else {
+                            views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        }
+                        views.setViewVisibility(R.id.widget_note, if (reserveNote) View.VISIBLE else View.GONE)
                         views.setInt(R.id.widget_note, "setColorFilter", primaryColor)
                     }
                     AestheticStyle.VINYL -> {
-                        circleArt?.let { views.setImageViewBitmap(R.id.widget_art, it) }
-                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_pill_art_placeholder)
+                        val side = (64f * d).roundToInt().coerceAtLeast(1)
+                        val circle = cover?.let { roundBitmap(it, side, side, side / 2f) }
+                        if (circle != null) {
+                            views.setImageViewBitmap(R.id.widget_art, circle)
+                        } else {
+                            views.setImageViewResource(R.id.widget_art, R.drawable.widget_pill_art_placeholder)
+                        }
                         bindProgress(views, snapshot.progressPermille, isDark)
                     }
                     AestheticStyle.SPLIT -> {
-                        splitArt?.let { views.setImageViewBitmap(R.id.widget_art, it) }
-                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        val topH = (box.heightPx * 0.52f).roundToInt().coerceAtLeast(1)
+                        val radius = CARD_CORNER_DP * d
+                        val topBmp = cover?.let { topRoundedBitmap(it, box.widthPx, topH, radius) }
+                        if (topBmp != null) {
+                            views.setImageViewBitmap(R.id.widget_art, topBmp)
+                        } else {
+                            views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        }
                         bindProgress(views, snapshot.progressPermille, isDark)
                     }
                     AestheticStyle.MINIMAL -> {
-                        roundedSquare?.let { views.setImageViewBitmap(R.id.widget_art, it) }
-                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        val innerW = (box.widthPx - (24f * d).roundToInt()).coerceAtLeast(1)
+                        val innerH = (box.heightPx - (24f * d).roundToInt()).coerceAtLeast(1)
+                        val slotW = ((innerW - (14f * d).roundToInt()) * 0.42f).roundToInt().coerceAtLeast(1)
+                        val bmp = cover?.let { fitSquareInSlot(it, slotW, innerH, 16f * d) }
+                        if (bmp != null) {
+                            views.setImageViewBitmap(R.id.widget_art, bmp)
+                        } else {
+                            views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        }
                         bindProgress(views, snapshot.progressPermille, isDark)
                     }
                     AestheticStyle.LYRICS -> {
-                        roundedSquare?.let { views.setImageViewBitmap(R.id.widget_art, it) }
-                            ?: views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        val bg = drawLyricsBackdrop(box.widthPx, box.heightPx, CARD_CORNER_DP * d, cover, transparent)
+                        views.setImageViewBitmap(R.id.widget_bg, bg)
+                        val miniSide = (42f * d).roundToInt().coerceAtLeast(1)
+                        val mini = cover?.let { roundBitmap(it, miniSide, miniSide, 9f * d) }
+                        if (mini != null) {
+                            views.setImageViewBitmap(R.id.widget_art, mini)
+                        } else {
+                            views.setImageViewResource(R.id.widget_art, R.drawable.widget_art_rounded_placeholder)
+                        }
                         applyLyricsText(context, views, snapshot)
                     }
                     AestheticStyle.VOLUME -> Unit
@@ -347,9 +412,56 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             return (result as? SuccessResult)?.image?.toBitmap()
         }
 
-        private fun roundBitmap(src: Bitmap, outW: Int, outH: Int, radius: Float): Bitmap {
+        /** Crops cover into a generous rounded square flush top-left, leaving clean room for the top-right note badge. */
+        private fun drawPolaroidArt(src: Bitmap?, slotW: Int, slotH: Int, density: Float, reserveNote: Boolean): Bitmap? {
+            if (src == null) return null
+            val out = Bitmap.createBitmap(slotW, slotH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val maxW = if (reserveNote) (slotW - (30f * density).roundToInt()).coerceAtLeast(1) else slotW
+            val side = minOf(maxW, slotH).coerceAtLeast(1)
+            val art = roundBitmap(src, side, side, side * 0.14f)
+            val top = ((slotH - side) / 2f).coerceAtLeast(0f)
+            canvas.drawBitmap(art, 0f, top, null)
+            art.recycle()
+            return out
+        }
+
+        /** Centers a crisp 1:1 rounded cover inside a slot of arbitrary aspect ratio without stretching. */
+        private fun fitSquareInSlot(src: Bitmap, slotW: Int, slotH: Int, radius: Float): Bitmap {
+            val out = Bitmap.createBitmap(slotW, slotH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val side = minOf(slotW, slotH).coerceAtLeast(1)
+            val art = roundBitmap(src, side, side, radius.coerceAtMost(side * 0.16f))
+            val left = (slotW - side) / 2f
+            val top = (slotH - side) / 2f
+            canvas.drawBitmap(art, left, top, null)
+            art.recycle()
+            return out
+        }
+
+        /** Center-crops and rounds only the top corners so Split Card art sits flush against the bottom panel. */
+        private fun topRoundedBitmap(src: Bitmap, outW: Int, outH: Int, radius: Float): Bitmap {
             val w = outW.coerceAtLeast(1)
             val h = outH.coerceAtLeast(1)
+            val cropped = centerCropBitmap(src, w, h)
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(cropped, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            val r = radius.coerceAtMost(minOf(w, h) / 2f)
+            val path = Path().apply {
+                addRoundRect(
+                    RectF(0f, 0f, w.toFloat(), h.toFloat()),
+                    floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f),
+                    Path.Direction.CW,
+                )
+            }
+            Canvas(out).drawPath(path, paint)
+            cropped.recycle()
+            return out
+        }
+
+        private fun centerCropBitmap(src: Bitmap, w: Int, h: Int): Bitmap {
             val cropped = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val cc = Canvas(cropped)
             val scale = maxOf(w.toFloat() / src.width, h.toFloat() / src.height)
@@ -357,7 +469,19 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             val sh = (h / scale).coerceAtMost(src.height.toFloat())
             val sl = (src.width - sw) / 2f
             val st = (src.height - sh) / 2f
-            cc.drawBitmap(src, Rect(sl.toInt(), st.toInt(), (sl + sw).toInt(), (st + sh).toInt()), Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+            cc.drawBitmap(
+                src,
+                Rect(sl.toInt(), st.toInt(), (sl + sw).toInt(), (st + sh).toInt()),
+                Rect(0, 0, w, h),
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
+            return cropped
+        }
+
+        private fun roundBitmap(src: Bitmap, outW: Int, outH: Int, radius: Float): Bitmap {
+            val w = outW.coerceAtLeast(1)
+            val h = outH.coerceAtLeast(1)
+            val cropped = centerCropBitmap(src, w, h)
             val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = BitmapShader(cropped, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -378,16 +502,17 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
             val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val rad = radius.coerceAtMost(minOf(w, h) / 2f)
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), top, bot, Shader.TileMode.CLAMP)
             }
-            c.drawRoundRect(rect, radius, radius, p)
+            c.drawRoundRect(rect, rad, rad, p)
             val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 2f
                 color = Color.argb(0x30, 255, 255, 255)
             }
-            c.drawRoundRect(rect, radius, radius, border)
+            c.drawRoundRect(rect, rad, rad, border)
             return out
         }
 
@@ -402,46 +527,52 @@ abstract class MediaWidgetAesthetic : AppWidgetProvider() {
             return Color.rgb((rs / count).toInt(), (gs / count).toInt(), (bs / count).toInt())
         }
 
+        /** Draws a crisp pill-proportioned volume capsule centered inside the exact cell bitmap. */
         private fun drawVolumeCapsule(w: Int, h: Int, density: Float, fraction: Float, isDark: Boolean, transparent: Boolean): Bitmap {
             val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
-            val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
-            val r = w * 0.44f
+            val padY = (2f * density)
+            val capH = (h - padY * 2f).coerceAtLeast(1f)
+            val capW = minOf(w * 0.90f, capH * 0.48f).coerceAtLeast(1f)
+            val left = (w - capW) / 2f
+            val rect = RectF(left, padY, left + capW, padY + capH)
+            val r = capW * 0.44f
             val alpha = if (transparent) 0xB8 else 0xFF
             val trackColor = if (isDark) Color.argb(alpha, 18, 22, 34) else Color.argb(alpha, 232, 235, 240)
             val fillColor = if (isDark) Color.argb(0xFF, 245, 248, 252) else Color.argb(0xFF, 17, 22, 36)
-            val clipPath = android.graphics.Path().apply { addRoundRect(rect, r, r, android.graphics.Path.Direction.CW) }
+            val clipPath = Path().apply { addRoundRect(rect, r, r, Path.Direction.CW) }
             c.save()
             c.clipPath(clipPath)
             val p = Paint(Paint.ANTI_ALIAS_FLAG)
             p.color = trackColor
             c.drawRect(rect, p)
-            val fillTop = h * (1f - fraction.coerceIn(0f, 1f))
+            val fillTop = rect.top + capH * (1f - fraction.coerceIn(0f, 1f))
             p.color = fillColor
-            c.drawRect(0f, fillTop, w.toFloat(), h.toFloat(), p)
+            c.drawRect(rect.left, fillTop, rect.right, rect.bottom, p)
             c.restore()
 
-            // Crisp cyan-blue speaker glyph near bottom matching reference aesthetic.
+            val iconScale = (capW / (62f * density)).coerceIn(0.65f, 1.35f)
             val iconColor = Color.parseColor("#FF38BDF8")
-            val cx = w / 2f
-            val cy = h - 22f * density
+            val cx = rect.centerX()
+            val cy = rect.bottom - 22f * density * iconScale
+            val s = density * iconScale
             val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = iconColor; style = Paint.Style.FILL }
-            val cone = android.graphics.Path().apply {
-                moveTo(cx - 8f * density, cy - 4f * density)
-                lineTo(cx - 3f * density, cy - 4f * density)
-                lineTo(cx + 3f * density, cy - 9f * density)
-                lineTo(cx + 3f * density, cy + 9f * density)
-                lineTo(cx - 3f * density, cy + 4f * density)
-                lineTo(cx - 8f * density, cy + 4f * density)
+            val cone = Path().apply {
+                moveTo(cx - 8f * s, cy - 4f * s)
+                lineTo(cx - 3f * s, cy - 4f * s)
+                lineTo(cx + 3f * s, cy - 9f * s)
+                lineTo(cx + 3f * s, cy + 9f * s)
+                lineTo(cx - 3f * s, cy + 4f * s)
+                lineTo(cx - 8f * s, cy + 4f * s)
                 close()
             }
             c.drawPath(cone, sp)
             sp.style = Paint.Style.STROKE
-            sp.strokeWidth = 2f * density
+            sp.strokeWidth = 2f * s
             sp.strokeCap = Paint.Cap.ROUND
-            c.drawArc(RectF(cx + 1f * density, cy - 5f * density, cx + 9f * density, cy + 5f * density), -45f, 90f, false, sp)
+            c.drawArc(RectF(cx + 1f * s, cy - 5f * s, cx + 9f * s, cy + 5f * s), -45f, 90f, false, sp)
             if (fraction > 0.45f) {
-                c.drawArc(RectF(cx - 1f * density, cy - 9f * density, cx + 13f * density, cy + 9f * density), -45f, 90f, false, sp)
+                c.drawArc(RectF(cx - 1f * s, cy - 9f * s, cx + 13f * s, cy + 9f * s), -45f, 90f, false, sp)
             }
             val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE

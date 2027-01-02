@@ -4,14 +4,13 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_card_light"
-    android:orientation="vertical"
-    android:padding="8dp">
+    android:orientation="vertical">
 
     <ImageView
         android:id="@+id/widget_art"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="55"
+        android:layout_weight="52"
         android:contentDescription="@string/widget_artwork"
         android:scaleType="fitXY"
         android:src="@drawable/widget_art_rounded_placeholder" />
@@ -19,12 +18,13 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="45"
-        android:gravity="center"
+        android:layout_weight="48"
+        android:gravity="center_vertical"
         android:orientation="vertical"
-        android:paddingLeft="6dp"
-        android:paddingRight="6dp"
-        android:paddingTop="6dp">
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="4dp">
 
         <TextView
             android:id="@+id/widget_artist"
@@ -37,13 +37,12 @@
             android:maxLines="1"
             android:text="@string/widget_preview_artist"
             android:textColor="#99111114"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/widget_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:fontFamily="@font/sf_pro_display_bold"
             android:gravity="center_horizontal"
@@ -51,14 +50,14 @@
             android:maxLines="1"
             android:text="@string/widget_preview_title"
             android:textColor="#FF111114"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <ProgressBar
             android:id="@+id/widget_progress_light"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="3dp"
-            android:layout_marginTop="5dp"
+            android:layout_marginTop="3dp"
             android:max="1000"
             android:progress="350"
             android:progressDrawable="@drawable/widget_progress_light" />
@@ -68,7 +67,7 @@
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="3dp"
-            android:layout_marginTop="5dp"
+            android:layout_marginTop="3dp"
             android:max="1000"
             android:progress="350"
             android:progressDrawable="@drawable/widget_progress_dark"
@@ -98,7 +97,7 @@
                 android:layout_weight="1"
                 android:background="@drawable/widget_transport_button"
                 android:contentDescription="@string/widget_play"
-                android:padding="4dp"
+                android:padding="3dp"
                 android:src="@drawable/ic_widget_play" />
 
             <ImageView

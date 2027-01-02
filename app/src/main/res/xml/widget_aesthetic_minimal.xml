@@ -3,7 +3,7 @@
     android:description="@string/widget_minimal_description"
     android:initialLayout="@layout/widget_aesthetic_minimal"
     android:minHeight="110dp"
-    android:minResizeHeight="84dp"
+    android:minResizeHeight="90dp"
     android:minResizeWidth="180dp"
     android:minWidth="250dp"
     android:previewImage="@drawable/widget_preview_wide"
