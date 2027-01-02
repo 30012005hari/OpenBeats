@@ -182,6 +182,28 @@ object LanConnect {
         if (on) start() else stop()
     }
 
+    /** Stops the local Connect server and mDNS broadcast without forgetting the user's preference. */
+    fun pauseServer() {
+        if (!::app.isInitialized) return
+        unregisterNsd()
+        sessions.values.forEach { it.close("background") }
+        val s = server
+        server = null
+        port = 0
+        _enabled.value = false
+        if (s != null) {
+            scope.launch { runCatching { s.stop(250, 750) } }
+        }
+        main.post { leavePeer(resumeHere = false) }
+    }
+
+    /** Restarts Connect when the app returns if the user left it enabled. */
+    fun resumeIfEnabled() {
+        if (!::app.isInitialized) return
+        val s = store ?: return
+        if (s.enabled && server == null) start()
+    }
+
     fun rename(name: String?) {
         val s = store ?: return
         s.customName = name

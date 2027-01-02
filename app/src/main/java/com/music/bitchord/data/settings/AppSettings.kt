@@ -581,6 +581,9 @@ object AppSettings {
     /** Preferred UI refresh rate while [highPerformanceMode] is enabled. */
     val performanceRefreshRate = MutableStateFlow(DEFAULT_PERFORMANCE_REFRESH_RATE)
 
+    /** One-tap battery optimization preset; preserves scroll animations while cutting heavy GPU blur. */
+    val batterySaverExperimental = MutableStateFlow(false)
+
     /** Stop playback when the app is swiped away from the recent apps screen. */
     val stopOnTaskRemoved = MutableStateFlow(true)
 
@@ -1345,6 +1348,7 @@ object AppSettings {
         reduceAnimation.value = prefs.getBoolean(KEY_REDUCE_ANIMATION, false)
         onboardingComplete.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETE, false)
         highPerformanceMode.value = prefs.getBoolean(KEY_HIGH_PERFORMANCE_MODE, false)
+        batterySaverExperimental.value = prefs.getBoolean(KEY_BATTERY_SAVER_EXPERIMENTAL, false)
         performanceRefreshRate.value = normalizePerformanceRefreshRate(
             prefs.getInt(KEY_PERFORMANCE_REFRESH_RATE, DEFAULT_PERFORMANCE_REFRESH_RATE),
         )
@@ -2092,13 +2096,86 @@ object AppSettings {
     fun setHighPerformanceMode(value: Boolean) {
         highPerformanceMode.value = value
         if (value) {
+            batterySaverExperimental.value = false
             reduceAnimation.value = false
             reduceDynamicBlur.value = false
         }
         val editor = prefs.edit().putBoolean(KEY_HIGH_PERFORMANCE_MODE, value)
         if (value) {
+            editor.putBoolean(KEY_BATTERY_SAVER_EXPERIMENTAL, false)
             editor.putBoolean(KEY_REDUCE_ANIMATION, false)
             editor.putBoolean(KEY_REDUCE_BLUR, false)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Applies the best battery-saving combo without killing Liquid Glass scroll
+     * animations: keeps [liquidGlass] ON so the collapsing nav bar stays active,
+     * disables whole-page backdrop recording ([reduceDynamicBlur]), switches glass
+     * to frost-only ([glassPerformance]), turns off extra blur passes and high
+     * refresh rate, and sets Automix to single-thread [AutomixPerformanceMode.EFFICIENT].
+     * Saves the previous values so turning it back off restores them cleanly.
+     */
+    fun setBatterySaverExperimental(enabled: Boolean) {
+        if (batterySaverExperimental.value == enabled) return
+        batterySaverExperimental.value = enabled
+        val editor = prefs.edit().putBoolean(KEY_BATTERY_SAVER_EXPERIMENTAL, enabled)
+        if (enabled) {
+            editor
+                .putBoolean(KEY_BS_PREV_HIGH_PERF, highPerformanceMode.value)
+                .putBoolean(KEY_BS_PREV_LIQUID_GLASS, liquidGlass.value)
+                .putBoolean(KEY_BS_PREV_GLASS_PERF, glassPerformance.value)
+                .putBoolean(KEY_BS_PREV_REDUCE_BLUR, reduceDynamicBlur.value)
+                .putBoolean(KEY_BS_PREV_PROGRESSIVE_BLUR, progressiveBlur.value)
+                .putBoolean(KEY_BS_PREV_LYRICS_BLUR, lyricsBlur.value)
+                .putString(KEY_BS_PREV_AUTOMIX_MODE, automixPerformanceMode.value.name)
+
+            highPerformanceMode.value = false
+            liquidGlass.value = true
+            glassPerformance.value = true
+            reduceDynamicBlur.value = true
+            progressiveBlur.value = false
+            lyricsBlur.value = false
+            automixPerformanceMode.value = AutomixPerformanceMode.EFFICIENT
+
+            editor
+                .putBoolean(KEY_HIGH_PERFORMANCE_MODE, false)
+                .putBoolean(KEY_LIQUID_GLASS, true)
+                .putBoolean(KEY_GLASS_PERFORMANCE, true)
+                .putBoolean(KEY_REDUCE_BLUR, true)
+                .putBoolean(KEY_PROGRESSIVE_BLUR, false)
+                .putBoolean(KEY_LYRICS_BLUR, false)
+                .putString(KEY_AUTOMIX_PERFORMANCE_MODE, AutomixPerformanceMode.EFFICIENT.name)
+        } else {
+            val prevHighPerf = prefs.getBoolean(KEY_BS_PREV_HIGH_PERF, false)
+            val prevGlass = prefs.getBoolean(KEY_BS_PREV_LIQUID_GLASS, true)
+            val prevGlassPerf = prefs.getBoolean(KEY_BS_PREV_GLASS_PERF, false)
+            val prevReduceBlur = prefs.getBoolean(KEY_BS_PREV_REDUCE_BLUR, false)
+            val prevProgBlur = prefs.getBoolean(KEY_BS_PREV_PROGRESSIVE_BLUR, false)
+            val prevLyricsBlur = prefs.getBoolean(KEY_BS_PREV_LYRICS_BLUR, true)
+            val prevAutomix = runCatching {
+                AutomixPerformanceMode.valueOf(
+                    prefs.getString(KEY_BS_PREV_AUTOMIX_MODE, null) ?: AutomixPerformanceMode.BALANCED.name,
+                )
+            }.getOrDefault(AutomixPerformanceMode.BALANCED)
+
+            highPerformanceMode.value = prevHighPerf
+            liquidGlass.value = prevGlass
+            glassPerformance.value = prevGlassPerf
+            reduceDynamicBlur.value = prevReduceBlur
+            progressiveBlur.value = prevProgBlur
+            lyricsBlur.value = prevLyricsBlur
+            automixPerformanceMode.value = prevAutomix
+
+            editor
+                .putBoolean(KEY_HIGH_PERFORMANCE_MODE, prevHighPerf)
+                .putBoolean(KEY_LIQUID_GLASS, prevGlass)
+                .putBoolean(KEY_GLASS_PERFORMANCE, prevGlassPerf)
+                .putBoolean(KEY_REDUCE_BLUR, prevReduceBlur)
+                .putBoolean(KEY_PROGRESSIVE_BLUR, prevProgBlur)
+                .putBoolean(KEY_LYRICS_BLUR, prevLyricsBlur)
+                .putString(KEY_AUTOMIX_PERFORMANCE_MODE, prevAutomix.name)
         }
         editor.apply()
     }
@@ -2967,6 +3044,14 @@ object AppSettings {
     private const val KEY_REDUCE_ANIMATION = "reduce_animation"
     private const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
     private const val KEY_HIGH_PERFORMANCE_MODE = "high_performance_mode"
+    private const val KEY_BATTERY_SAVER_EXPERIMENTAL = "battery_saver_experimental"
+    private const val KEY_BS_PREV_HIGH_PERF = "bs_prev_high_perf"
+    private const val KEY_BS_PREV_LIQUID_GLASS = "bs_prev_liquid_glass"
+    private const val KEY_BS_PREV_GLASS_PERF = "bs_prev_glass_perf"
+    private const val KEY_BS_PREV_REDUCE_BLUR = "bs_prev_reduce_blur"
+    private const val KEY_BS_PREV_PROGRESSIVE_BLUR = "bs_prev_progressive_blur"
+    private const val KEY_BS_PREV_LYRICS_BLUR = "bs_prev_lyrics_blur"
+    private const val KEY_BS_PREV_AUTOMIX_MODE = "bs_prev_automix_mode"
     private const val KEY_PERFORMANCE_REFRESH_RATE = "performance_refresh_rate"
     private const val KEY_STOP_ON_TASK_REMOVED = "stop_on_task_removed"
     private const val KEY_HIDE_VOLUME_BAR = "hide_volume_bar"

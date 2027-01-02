@@ -358,6 +358,7 @@ fun SettingsScreen(
     val filterNonMusicAudio by AppSettings.filterNonMusicAudio.collectAsStateWithLifecycle()
     val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
     val highPerformanceMode by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
+    val batterySaverExperimental by AppSettings.batterySaverExperimental.collectAsStateWithLifecycle()
     val performanceRefreshRate by AppSettings.performanceRefreshRate.collectAsStateWithLifecycle()
     val currentDisplay = LocalView.current.display
     val supportedRefreshRates = remember(currentDisplay) {
@@ -1986,6 +1987,25 @@ fun SettingsScreen(
                             showPerformanceWarning = true
                         }
                     },
+                )
+            }
+            val batterySaverTitle = stringResource(R.string.battery_saver_experimental)
+            row(batterySaverTitle, "battery", "power", "save", "saver", "experimental", "gpu", "blur", "optimize") {
+                SettingsRow(
+                    icon = SfIcons.Performance,
+                    title = batterySaverTitle,
+                    subtitle = if (batterySaverExperimental) {
+                        stringResource(R.string.battery_saver_experimental_active)
+                    } else {
+                        stringResource(R.string.battery_saver_experimental_subtitle)
+                    },
+                    trailing = {
+                        IosSwitch(
+                            checked = batterySaverExperimental,
+                            onCheckedChange = AppSettings::setBatterySaverExperimental,
+                        )
+                    },
+                    onClick = { AppSettings.setBatterySaverExperimental(!batterySaverExperimental) },
                 )
             }
             if (highPerformanceMode) {

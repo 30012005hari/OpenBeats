@@ -500,6 +500,9 @@
     <string name="enable_high_performance_confirmation">Enable only if OpenBeats\'s battery use is set to Unrestricted. Android can still limit the refresh rate when the device is hot or low on power.</string>
     <string name="enable">Enable</string>
     <string name="not_yet">Not yet</string>
+    <string name="battery_saver_experimental">Optimize for battery (Experimental)</string>
+    <string name="battery_saver_experimental_subtitle">Optional extra battery life — keeps Liquid Glass and scroll animations while turning off heavy GPU blur. Normal mode doesn\'t drain too much either.</string>
+    <string name="battery_saver_experimental_active">Active: Glass Performance + Reduce Dynamic Blur + Efficient Automix (scroll animations kept). Turn off to restore your previous settings.</string>
     <string name="activity">Activity</string>
     <string name="activity_competing">Competing</string>
     <string name="activity_dialog_message">The verb shown above the card.</string>

@@ -9685,9 +9685,24 @@ class PlaybackService : MediaLibraryService() {
             // would run out its few queued tracks and stop on its own anyway;
             // better to say so now than leave the TV on a casting screen.
             if (castPlayback.active) CastController.disconnect(resumeHere = false)
+            // Cancel background jobs and drop foreground notification immediately
+            // so nothing keeps the app alive after swiping it from Recents.
+            lyricsTickerJob?.cancel()
+            lyricsTickerJob = null
+            serviceLyricsJob?.cancel()
+            serviceLyricsJob = null
+            cancelPrefetch()
+            smartBufferJob?.cancel()
+            smartBufferJob = null
             // Both, or a swipe-away mid-crossfade leaves the outgoing track
             // playing on its own out of a service that is on its way out.
-            eachPlayer { it.stop() }
+            eachPlayer {
+                it.playWhenReady = false
+                it.stop()
+            }
+            publishWidgetState(playing = false)
+            com.music.bitchord.connect.LanConnect.pauseServer()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
         }
     }
@@ -9703,6 +9718,9 @@ class PlaybackService : MediaLibraryService() {
         WearBridge.attachStreams(null)
         WearBridge.releaseSpeaker()
         com.music.bitchord.connect.LanConnect.releaseSpeaker()
+        if (AppSettings.stopOnTaskRemoved.value) {
+            com.music.bitchord.connect.LanConnect.pauseServer()
+        }
         // Let go of the receiver's player but leave its session alone: a
         // service that idles out while casting is not the listener choosing to
         // stop, and the next one picks the session up where it was.
