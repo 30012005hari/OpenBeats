@@ -3765,16 +3765,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadChristmasPlaylist(): ChristmasPlaylist {
+        val bannedHoliday = Regex("""\b(christmas|xmas|santa|jingle|reindeer|sleigh|merry xmas|noel)\b""", RegexOption.IGNORE_CASE)
+        val languages = AppSettings.preferredLanguages.value.filter { it.isNotBlank() && !it.equals("English", ignoreCase = true) }
+        val queries = buildList {
+            add("new year love songs")
+            languages.take(2).forEach { lang -> add("new year $lang love songs") }
+            add("romantic new year hits")
+        }
+        val collected = LinkedHashMap<String, Song>()
         var failure: Throwable = IllegalStateException(text(R.string.no_tracks_here))
-        for (candidate in ChristmasProgress.PLAYLISTS) {
-            YtMusicRepository.browseSongs(candidate.browseId).fold(
-                onSuccess = { page ->
-                    val songs = page.songs.playableChristmas()
-                    if (songs.isNotEmpty()) {
-                        return ChristmasPlaylist(candidate.browseId, songs, page.continuation, candidate.shuffle, 0)
+        for (query in queries) {
+            YtMusicRepository.search(query, SearchFilter.SONGS).fold(
+                onSuccess = { results ->
+                    results.forEach { result ->
+                        val song = when (result) {
+                            is SearchResult.Track -> result.song
+                            is SearchResult.TopTrack -> result.song
+                            is SearchResult.Browse -> return@forEach
+                        }
+                        if (song.videoId.isBlank()) return@forEach
+                        if (bannedHoliday.containsMatchIn("${song.title} ${song.artist}")) return@forEach
+                        collected.putIfAbsent(song.videoId, song)
                     }
                 },
                 onFailure = { failure = it },
+            )
+        }
+        val songs = collected.values.toList()
+        if (songs.isNotEmpty()) {
+            return ChristmasPlaylist(
+                browseId = "search:new-year-love-songs",
+                songs = songs,
+                continuation = null,
+                shuffle = true,
+                start = 0,
             )
         }
         throw failure

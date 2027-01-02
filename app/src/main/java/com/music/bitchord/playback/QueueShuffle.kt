@@ -207,14 +207,19 @@ object QueueShuffle {
             })
         }
         val rest = songs.filterIndexed { i, _ -> i != startIndex }
+        val startArtist = primaryArtistKey(songs[startIndex].artist)
         val userQueue = rest.filter { it.queueTier == QueueTier.USER_QUEUE }
         val context = rest.filter { it.queueTier == QueueTier.CONTEXT }
         val shuffledContext = if (context.size > 1) {
-            val s = context.shuffled()
-            if (s == context) s.drop(1) + s.first() else s
+            val s = smartShuffle(context, artistOf = { it.artist }, avoidArtistFirst = startArtist)
+            avoidIdentityShuffleSongs(context, s)
         } else context
-        val autoplay = rest.filter { it.queueTier == QueueTier.AUTOPLAY }.shuffled()
-        return listOf(songs[startIndex]) + userQueue + shuffledContext + autoplay
+        val autoplay = rest.filter { it.queueTier == QueueTier.AUTOPLAY }
+        val shuffledAutoplay = if (autoplay.size > 1) {
+            val tailArtist = primaryArtistKey(shuffledContext.lastOrNull()?.artist ?: songs[startIndex].artist)
+            smartShuffle(autoplay, artistOf = { it.artist }, avoidArtistFirst = tailArtist)
+        } else autoplay
+        return listOf(songs[startIndex]) + userQueue + shuffledContext + shuffledAutoplay
     }
 
     /**
@@ -255,22 +260,112 @@ object QueueShuffle {
         }
 
         val upcoming = items.drop(from)
+        val prevArtist = primaryArtistKey(items.getOrNull(from - 1)?.mediaMetadata?.artist?.toString())
         val userQueueIndices = upcoming.indices.filter { upcoming[it].queueTier == QueueTier.USER_QUEUE }
         val contextIndices = upcoming.indices.filter { upcoming[it].queueTier == QueueTier.CONTEXT }
         val autoplayIndices = upcoming.indices.filter { upcoming[it].queueTier == QueueTier.AUTOPLAY }
 
         val shuffledContext = if (contextIndices.size > 1) {
-            avoidIdentityShuffle(contextIndices, contextIndices.shuffled())
+            val spread = smartShuffle(
+                contextIndices,
+                artistOf = { idx -> upcoming[idx].mediaMetadata.artist?.toString() },
+                avoidArtistFirst = if (userQueueIndices.isEmpty()) prevArtist else null,
+            )
+            avoidIdentityShuffle(contextIndices, spread)
         } else {
             contextIndices
         }
 
-        val order = userQueueIndices + shuffledContext + autoplayIndices
+        val shuffledAutoplay = if (autoplayIndices.size > 1) {
+            val tailArtist = primaryArtistKey(
+                shuffledContext.lastOrNull()?.let { upcoming[it].mediaMetadata.artist?.toString() }
+                    ?: prevArtist,
+            )
+            val spread = smartShuffle(
+                autoplayIndices,
+                artistOf = { idx -> upcoming[idx].mediaMetadata.artist?.toString() },
+                avoidArtistFirst = tailArtist,
+            )
+            avoidIdentityShuffle(autoplayIndices, spread)
+        } else {
+            autoplayIndices
+        }
+
+        val order = userQueueIndices + shuffledContext + shuffledAutoplay
         val ok = reorder(player, from, order.toIntArray())
         if (ok) {
             _enabled.value = true
             AppSettings.setShuffleEnabled(true)
         }
+    }
+
+    /** Normalized primary artist key for spacing repeat artists apart during shuffle. */
+    internal fun primaryArtistKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val primary = raw
+            .split(',', '&', ';', '×')
+            .first()
+            .substringBefore(" feat.")
+            .substringBefore(" ft.")
+            .trim()
+            .lowercase()
+        return primary.ifEmpty { null }
+    }
+
+    /**
+     * Jittered artist-spread shuffle: randomises each artist's own tracks, places
+     * every artist evenly across `[0, 1]` with random jitter so prolific artists
+     * don't clump, then runs a greedy anti-clump pass preventing back-to-back
+     * tracks from the same artist (and avoiding [avoidArtistFirst] at index 0)
+     * whenever another artist is available.
+     */
+    internal fun <T> smartShuffle(
+        items: List<T>,
+        artistOf: (T) -> String?,
+        avoidArtistFirst: String? = null,
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+    ): List<T> {
+        if (items.size <= 1) return items
+        val groups = LinkedHashMap<String, MutableList<T>>()
+        items.forEachIndexed { idx, item ->
+            val key = primaryArtistKey(artistOf(item)) ?: "__unknown_$idx"
+            groups.getOrPut(key) { mutableListOf() }.add(item)
+        }
+        val placed = ArrayList<Triple<Double, String, T>>(items.size)
+        for ((key, group) in groups) {
+            group.shuffle(random)
+            val n = group.size.toDouble()
+            for (i in group.indices) {
+                val offset = (i + 0.15 + random.nextDouble() * 0.70) / n
+                placed += Triple(offset, key, group[i]!!)
+            }
+        }
+        placed.sortBy { it.first }
+        // Anti-clump pass: keep near-even positions while avoiding back-to-back same artist.
+        val remaining = placed.toMutableList()
+        val out = ArrayList<T>(items.size)
+        var lastArtist = avoidArtistFirst
+        while (remaining.isNotEmpty()) {
+            var pick = -1
+            if (lastArtist != null) {
+                for (i in remaining.indices) {
+                    if (remaining[i].second != lastArtist) {
+                        pick = i
+                        break
+                    }
+                }
+            }
+            if (pick < 0) pick = 0
+            val chosen = remaining.removeAt(pick)
+            lastArtist = chosen.second
+            out += chosen.third
+        }
+        return out
+    }
+
+    private fun avoidIdentityShuffleSongs(original: List<Song>, shuffled: List<Song>): List<Song> {
+        if (original.size <= 1 || shuffled != original) return shuffled
+        return shuffled.drop(1) + shuffled.first()
     }
 
     /**

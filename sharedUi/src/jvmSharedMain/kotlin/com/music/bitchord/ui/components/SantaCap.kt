@@ -39,9 +39,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** Whether the Santa cap is worn: 1 December to 6 January. */
+/** Whether the New Year celebration cap is worn: 28 December to 15 January. */
 fun isHolidaySeason(today: LocalDate = LocalDate.now()): Boolean =
-    today.month == Month.DECEMBER || (today.month == Month.JANUARY && today.dayOfMonth <= 6)
+    (today.month == Month.DECEMBER && today.dayOfMonth >= 28) ||
+        (today.month == Month.JANUARY && today.dayOfMonth <= 15)
 
 /**
  * The cap's drawing space. Everything in [drawCap] is in these units, the
@@ -58,12 +59,12 @@ const val CAP_BRIM_Y = 95.5f / CAP_UNITS_H
 const val CAP_BRIM_WIDTH = 84f / CAP_UNITS_W
 
 /**
- * A Santa cap: velvet cloth that flops over to a pompom, on a fur brim.
+ * A New Year's celebration hat: midnight-navy velvet cone wrapped in champagne
+ * gold foil ribbons and stars, finished with a gold tinsel brim and starburst topper.
  *
  * Drawn once into a bitmap the size of the layout and then only blitted, so
- * the couple of hundred gradient tufts that make the fur cost nothing while the
- * page scrolls or the cap is wobbled through its layer. Rebuilt only when the
- * size changes. Give it the aspect [CAP_UNITS_W] : [CAP_UNITS_H].
+ * scrolling or wobbling the cap costs nothing. Rebuilt only when the size
+ * changes. Give it the aspect [CAP_UNITS_W] : [CAP_UNITS_H].
  */
 @Composable
 fun SantaCap(modifier: Modifier = Modifier) {
@@ -109,61 +110,79 @@ private const val POM_X = 93f
 private const val POM_Y = 44f
 private const val POM_R = 8.6f
 
-private val FurLit = Color(0xFFFFFFFF)
-private val FurMid = Color(0xFFEEEBE6)
-private val FurShade = Color(0xFFC9C3BA)
+private val GoldLit = Color(0xFFFFF3C4)
+private val GoldMid = Color(0xFFF3C64E)
+private val GoldShade = Color(0xFFB57C14)
+private val RoseGold = Color(0xFFF49BB4)
+private val SilverStar = Color(0xFFF2F5FF)
 
 private fun DrawScope.drawCap() {
     val all = Size(CAP_UNITS_W + 4, CAP_UNITS_H + 4)
 
-    // Its shadow on whatever it sits on.
+    // Its soft shadow on whatever it sits on.
     scale(1f, 0.22f, pivot = Offset(50f, 97f)) {
         drawCircle(
-            radial(50f, 97f, 46f, 0f to Color.Black.copy(alpha = 0.28f), 1f to Color.Transparent),
+            radial(50f, 97f, 46f, 0f to Color.Black.copy(alpha = 0.30f), 1f to Color.Transparent),
             radius = 46f,
             center = Offset(50f, 97f),
         )
     }
 
-    // The cloth, lit from the upper left.
-    val body = Path().apply {
-        moveTo(10f, 80f)
-        cubicTo(12f, 52f, 28f, 22f, 56f, 11f)
-        cubicTo(72f, 5f, 89f, 13f, 95f, 38f)
-        cubicTo(93f, 40.5f, 90.5f, 41.5f, 88.5f, 41f)
-        cubicTo(85f, 30f, 78f, 25f, 71f, 27f)
-        cubicTo(79f, 44f, 85f, 62f, 90f, 80f)
+    // Midnight-navy velvet party cone tilted gracefully toward the upper right tip.
+    val tipX = 70f
+    val tipY = 14f
+    val cone = Path().apply {
+        moveTo(14f, 80f)
+        lineTo(tipX, tipY)
+        lineTo(87f, 80f)
+        cubicTo(64f, 91f, 38f, 91f, 14f, 80f)
         close()
     }
     drawPath(
-        body,
-        radial(
-            34f, 32f, 78f,
-            0f to Color(0xFFF2493F), 0.42f to Color(0xFFC9161E), 0.8f to Color(0xFF8E0F14), 1f to Color(0xFF5E080B),
+        cone,
+        linear(
+            18f, 30f, 88f, 76f,
+            0f to Color(0xFF3A357A),
+            0.38f to Color(0xFF1F1D4C),
+            0.78f to Color(0xFF121232),
+            1f to Color(0xFF0A0A1E),
         ),
     )
-    clipPath(body) {
-        // The flop's underside and the right flank in shade.
-        drawRect(linear(96f, 30f, 58f, 46f, 0f to Color(0x8C280000), 1f to Color.Transparent), size = all)
-        // The crease where the tip folds over.
+    clipPath(cone) {
+        // Subtle velvet highlight along the left edge.
+        drawRect(radial(38f, 46f, 32f, 0f to Color(0x4D7B73FF), 1f to Color.Transparent), size = all)
+        // Diagonal champagne-gold foil ribbons wrapping the party hat.
+        val ribbonBrush = linear(14f, 0f, 88f, 0f, 0f to GoldShade, 0.45f to GoldLit, 1f to GoldMid)
         drawPath(
             Path().apply {
-                moveTo(71.5f, 28f)
-                cubicTo(76f, 36f, 79f, 42f, 80f, 48f)
+                moveTo(22f, 64f)
+                cubicTo(42f, 72f, 62f, 62f, 78f, 44f)
             },
-            Color(0x73320000),
-            style = Stroke(width = 2.4f, cap = StrokeCap.Round),
+            ribbonBrush,
+            style = Stroke(width = 5.4f, cap = StrokeCap.Round),
         )
-        // Velvet's sheen: broad and soft, never a hard highlight.
-        drawRect(radial(30f, 44f, 26f, 0f to Color(0x52FF7869), 1f to Color.Transparent), size = all)
-        drawRect(radial(50f, 18f, 14f, 0f to Color(0x38FF9687), 1f to Color.Transparent), size = all)
-        // The brim's shadow on the cloth.
-        drawRect(linear(0f, 58f, 0f, 74f, 0f to Color.Transparent, 1f to Color(0x801E0000)), size = all)
+        drawPath(
+            Path().apply {
+                moveTo(40f, 38f)
+                cubicTo(54f, 45f, 68f, 37f, 77f, 24f)
+            },
+            ribbonBrush,
+            style = Stroke(width = 4.2f, cap = StrokeCap.Round),
+        )
+        // Small rose-gold & silver confetti dots on the cone.
+        drawCircle(RoseGold.copy(alpha = 0.9f), radius = 2.6f, center = Offset(34f, 52f))
+        drawCircle(GoldLit.copy(alpha = 0.95f), radius = 2.2f, center = Offset(62f, 72f))
+        drawCircle(SilverStar.copy(alpha = 0.85f), radius = 2.0f, center = Offset(48f, 64f))
+        // Crisp 4-point sparkles on the velvet.
+        sparkle(56f, 30f, 5.0f, GoldLit)
+        sparkle(38f, 70f, 4.4f, GoldLit)
+        sparkle(70f, 58f, 4.2f, SilverStar)
+        // Brim shadow cast onto the lower cone.
+        drawRect(linear(0f, 62f, 0f, 80f, 0f to Color.Transparent, 1f to Color(0x88000000)), size = all)
     }
 
-    // The fur brim: a base band, dents of shade, then soft tufts over it.
+    // Gold foil tinsel brim with soft curved sheen.
     val brim = Path().apply {
-        // Quadratic edges written as cubics: control = end + 2/3 (ctrl - end).
         moveTo(BRIM_L, BRIM_TOP_Y)
         cubicTo(36f, 79.33f, 64f, 79.33f, BRIM_R, BRIM_TOP_Y)
         cubicTo(98.5f, 71.5f, 98.5f, 87f, BRIM_R, BRIM_BOT_Y)
@@ -171,80 +190,68 @@ private fun DrawScope.drawCap() {
         cubicTo(1.5f, 87f, 1.5f, 71.5f, BRIM_L, BRIM_TOP_Y)
         close()
     }
-    drawPath(brim, linear(0f, 68f, 0f, 98f, 0f to FurLit, 0.55f to FurMid, 1f to FurShade))
-    val r = Random(7)
-    fun next() = r.nextFloat()
+    drawPath(brim, linear(BRIM_L, 70f, BRIM_R, 94f, 0f to GoldShade, 0.35f to GoldLit, 0.7f to GoldMid, 1f to GoldShade))
+    val r = Random(2027)
     fun brimX(t: Float) = quad(t, BRIM_L, 50f, BRIM_R)
     fun brimTop(t: Float) = quad(t, BRIM_TOP_Y, BRIM_TOP_CTRL, BRIM_TOP_Y)
     fun brimBottom(t: Float) = quad(t, BRIM_BOT_Y, BRIM_BOT_CTRL, BRIM_BOT_Y)
-    clipPath(brim) {
-        repeat(40) {
-            val t = next()
-            val y = brimTop(t) + (brimBottom(t) - brimTop(t)) * (0.25f + next() * 0.7f)
-            dent(brimX(t), y, 1.6f + next() * 2.2f)
+    // Shimmering gold & rose-gold tinsel puffs along the brim.
+    for (i in 0..28) {
+        val t = i / 28f
+        val px = brimX(t) + (r.nextFloat() - 0.5f) * 1.4f
+        val py = brimTop(t) + (brimBottom(t) - brimTop(t)) * (0.18f + r.nextFloat() * 0.65f)
+        val pr = 2.0f + r.nextFloat() * 1.8f
+        val c = when {
+            i % 7 == 0 -> RoseGold
+            i % 3 == 0 -> GoldLit
+            else -> GoldMid
         }
-    }
-    for (i in 0..34) {
-        val t = i / 34f
-        tuft(brimX(t) + (next() - 0.5f) * 1.6f, brimTop(t) + (next() - 0.45f) * 2.2f, 2.2f + next() * 1.8f)
-    }
-    for (i in 0..30) {
-        val t = i / 30f
-        tuft(brimX(t) + (next() - 0.5f) * 1.6f, brimBottom(t) - 1.2f - next() * 1.4f, 2f + next() * 1.6f)
-    }
-    repeat(70) {
-        val t = next()
-        val y = brimTop(t) + (brimBottom(t) - brimTop(t)) * (0.15f + next() * 0.65f)
-        tuft(brimX(t), y, 1.8f + next() * 2f)
-    }
-    clipPath(brim) {
-        drawRect(
-            linear(0f, 0f, 100f, 0f, 0f to Color.Transparent, 0.7f to Color.Transparent, 1f to Color(0x2E3C3228)),
-            size = all,
+        drawCircle(
+            radial(px - pr * 0.25f, py - pr * 0.25f, pr, 0f to Color.White.copy(alpha = 0.9f), 0.55f to c.copy(alpha = 0.85f), 1f to c.copy(alpha = 0f)),
+            radius = pr,
+            center = Offset(px, py),
         )
     }
 
-    // The pompom, with its own shadow on the cloth.
-    drawCircle(radial(96f, 49f, 10f, 0f to Color(0x40000000), 1f to Color.Transparent), radius = 10f, center = Offset(95f, 48f))
+    // Golden starburst pompom crowning the tip of the party hat.
     drawCircle(
-        radial(90.5f, 41.5f, 10.5f, 0f to FurLit, 0.55f to FurMid, 1f to Color(0xFFBDB6AC)),
-        radius = POM_R,
-        center = Offset(POM_X, POM_Y),
+        radial(tipX, tipY, 16f, 0f to GoldLit.copy(alpha = 0.55f), 0.55f to GoldMid.copy(alpha = 0.18f), 1f to Color.Transparent),
+        radius = 16f,
+        center = Offset(tipX, tipY),
     )
-    val p = Random(11)
-    for (i in 0 until 24) {
-        val a = i / 24f * 2 * PI.toFloat() + p.nextFloat() * 0.3f
-        val d = 7.4f + p.nextFloat() * 1.4f
-        tuft(POM_X + cos(a) * d, POM_Y + sin(a) * d, 1.8f + p.nextFloat() * 1.3f)
+    for (k in 0 until 8) {
+        val a = k * PI.toFloat() / 4f + 0.18f
+        val len = if (k % 2 == 0) 11.5f else 7.2f
+        drawLine(
+            color = if (k % 2 == 0) GoldLit else GoldMid,
+            start = Offset(tipX, tipY),
+            end = Offset(tipX + cos(a) * len, tipY + sin(a) * len),
+            strokeWidth = if (k % 2 == 0) 2.6f else 1.8f,
+            cap = StrokeCap.Round,
+        )
     }
-    repeat(14) {
-        val a = p.nextFloat() * 2 * PI.toFloat()
-        val d = p.nextFloat() * 5.5f
-        tuft(POM_X + cos(a) * d - 1, POM_Y + sin(a) * d - 1, 1.8f + p.nextFloat() * 1.6f)
-    }
-}
-
-/** A tuft of fur: a soft bright puff, lit from the upper left. */
-private fun DrawScope.tuft(x: Float, y: Float, r: Float) {
     drawCircle(
-        radial(
-            x - r * 0.2f, y - r * 0.25f, r,
-            0f to Color.White.copy(alpha = 0.95f),
-            0.5f to Color(0xFFF6F3EE).copy(alpha = 0.7f),
-            1f to Color(0xFFE1DBD2).copy(alpha = 0f),
-        ),
-        radius = r,
-        center = Offset(x, y),
+        radial(tipX - 1.5f, tipY - 1.5f, 6.2f, 0f to Color.White, 0.55f to GoldLit, 1f to GoldMid),
+        radius = 5.4f,
+        center = Offset(tipX, tipY),
     )
 }
 
-/** A hollow between tufts. */
-private fun DrawScope.dent(x: Float, y: Float, r: Float) {
-    drawCircle(
-        radial(x, y, r, 0f to Color(0x61968C80), 1f to Color(0x00968C80)),
-        radius = r,
-        center = Offset(x, y),
-    )
+/** A crisp 4-point celebration star sparkle. */
+private fun DrawScope.sparkle(cx: Float, cy: Float, r: Float, color: Color) {
+    val inner = r * 0.28f
+    val path = Path().apply {
+        moveTo(cx, cy - r)
+        lineTo(cx + inner, cy - inner)
+        lineTo(cx + r, cy)
+        lineTo(cx + inner, cy + inner)
+        lineTo(cx, cy + r)
+        lineTo(cx - inner, cy + inner)
+        lineTo(cx - r, cy)
+        lineTo(cx - inner, cy - inner)
+        close()
+    }
+    drawPath(path, color)
 }
 
 /* ------------------------------------------------------------------------ */
@@ -352,14 +359,14 @@ private fun CacheDrawScope.snow(flakes: Flakes, time: () -> Float): DrawResult {
     }
 }
 
-/** A distant flake: a soft round blur. */
+/** A glowing golden/rose New Year sparkle. */
 private fun DrawScope.softFlake() {
     val c = center
     drawCircle(
         Brush.radialGradient(
-            0f to Color.White,
-            0.35f to Color.White.copy(alpha = 0.85f),
-            1f to Color.White.copy(alpha = 0f),
+            0f to GoldLit,
+            0.35f to RoseGold.copy(alpha = 0.78f),
+            1f to Color.Transparent,
             center = c,
             radius = size.minDimension / 2,
         ),
@@ -368,39 +375,20 @@ private fun DrawScope.softFlake() {
     )
 }
 
-/** A near flake: six branched arms over a faint glow. */
+/** A crisp 4-point champagne-gold New Year starburst. */
 private fun DrawScope.crystalFlake() {
     val c = center
     val r = size.minDimension / 2
     drawCircle(
         Brush.radialGradient(
-            0f to Color.White.copy(alpha = 0.35f),
-            1f to Color.White.copy(alpha = 0f),
+            0f to GoldLit.copy(alpha = 0.45f),
+            1f to Color.Transparent,
             center = c,
             radius = r,
         ),
         radius = r,
         center = c,
     )
-    val arm = r * 0.86f
-    val width = r * 0.11f
-    fun line(a: Float, from: Float, to: Float, ox: Float = c.x, oy: Float = c.y) {
-        drawLine(
-            Color.White,
-            Offset(ox + cos(a) * from, oy + sin(a) * from),
-            Offset(ox + cos(a) * to, oy + sin(a) * to),
-            strokeWidth = width,
-            cap = StrokeCap.Round,
-        )
-    }
-    for (k in 0 until 6) {
-        val a = k * PI.toFloat() / 3
-        line(a, 0f, arm)
-        for ((at, len) in listOf(0.48f to 0.26f, 0.72f to 0.18f)) {
-            val bx = c.x + cos(a) * arm * at
-            val by = c.y + sin(a) * arm * at
-            line(a + PI.toFloat() / 4, 0f, r * len, bx, by)
-            line(a - PI.toFloat() / 4, 0f, r * len, bx, by)
-        }
-    }
+    sparkle(c.x, c.y, r * 0.85f, GoldLit)
+    sparkle(c.x, c.y, r * 0.48f, Color.White)
 }
